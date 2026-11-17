@@ -434,6 +434,34 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
+        if crate::common::is_direct_only_product() {
+            if !crate::common::is_valid_direct_ip_target(peer) {
+                bail!(
+                    "IzzbieDesk accepts only an IP address or IP:port connection target"
+                );
+            }
+            return Ok((
+                (
+                    Stream::Tcp(
+                        hbb_common::tcp::FramedStream::new(
+                            check_port(peer, RELAY_PORT + 1),
+                            None,
+                            CONNECT_TIMEOUT,
+                        )
+                        .await
+                        .map_err(|err| {
+                            anyhow!("Failed to connect directly to {}: {}", peer, err)
+                        })?,
+                    ),
+                    true,
+                    None,
+                    None,
+                    "TCP",
+                ),
+                (0, "".to_owned()),
+                false,
+            ));
+        }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             return Ok((

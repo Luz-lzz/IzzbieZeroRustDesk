@@ -567,6 +567,9 @@ impl UI {
     }
 
     fn discover(&self) {
+        if crate::common::is_direct_only_product() {
+            return;
+        }
         std::thread::spawn(move || {
             allow_err!(crate::lan::discover());
         });

@@ -423,6 +423,14 @@ pub fn set_options(m: HashMap<String, String>) {
 }
 
 pub fn try_set_options(m: HashMap<String, String>) -> hbb_common::ResultType<()> {
+    #[cfg(target_os = "macos")]
+    let m = {
+        let mut m = m;
+        if crate::common::is_direct_only_product() {
+            m.remove("stop-service");
+        }
+        m
+    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if !crate::trusted_devices::config::changes_authentication(&m) {
@@ -468,6 +476,17 @@ pub fn set_option(key: String, value: String) {
     if &key == "stop-service" {
         #[cfg(target_os = "macos")]
         {
+            if crate::common::is_direct_only_product() {
+                let mut options = OPTIONS.lock().unwrap().clone();
+                options.remove(&key);
+                if value == "Y" {
+                    options.remove(OPTION_DIRECT_SERVER);
+                } else {
+                    options.insert(OPTION_DIRECT_SERVER.to_owned(), "Y".to_owned());
+                }
+                set_options(options);
+                return;
+            }
             let is_stop = value == "Y";
             if is_stop && crate::platform::uninstall_service(true, false) {
                 return;
@@ -828,6 +847,9 @@ pub fn create_shortcut(_id: String) {
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
 #[inline]
 pub fn discover() {
+    if crate::common::is_direct_only_product() {
+        return;
+    }
     std::thread::spawn(move || {
         allow_err!(crate::lan::discover());
     });
@@ -1131,6 +1153,9 @@ impl DeployResult {
 }
 
 pub fn deploy_device(token: String, new_id: Option<String>) -> DeployResult {
+    if crate::common::is_direct_only_product() {
+        return DeployResult::Error("Device registration is disabled for IzzbieDesk!".to_owned());
+    }
     if Config::no_register_device() {
         return DeployResult::Error("Cannot deploy an unregistrable device!".to_owned());
     }
@@ -1550,6 +1575,9 @@ pub async fn change_id_shared(id: String, old_id: String) -> String {
 }
 
 pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
+    if crate::common::is_direct_only_product() {
+        return "ID registration is disabled for IzzbieDesk";
+    }
     if !hbb_common::is_valid_custom_id(&id) {
         log::debug!(
             "debugging invalid id: \"{id}\", len: {}, base64: \"{}\"",

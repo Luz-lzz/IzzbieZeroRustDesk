@@ -2054,6 +2054,28 @@ pub async fn set_options(value: HashMap<String, String>) -> ResultType<()> {
     Ok(())
 }
 
+#[tokio::main(flavor = "current_thread")]
+pub async fn set_options_with_ack(value: HashMap<String, String>) -> ResultType<()> {
+    let affected = crate::trusted_devices::config::changes_authentication(&value);
+    let mut connection = connect(1000, "").await?;
+    connection.send(&Data::Options(Some(value.clone()))).await?;
+    match connection.next_timeout(1000).await? {
+        Some(Data::Options(None)) => {
+            #[cfg(all(target_os = "windows", not(target_os = "macos")))]
+            if affected {
+                sync_security_config_from_server(&mut connection).await?;
+            }
+        }
+        Some(Data::SecurityConfigError(error)) => bail!(error),
+        _ => bail!("The host did not confirm the configuration update"),
+    }
+    if affected && !cfg!(target_os = "windows") {
+        bail!("Authentication settings cannot be changed through this operation");
+    }
+    Config::set_options(value);
+    Ok(())
+}
+
 #[inline]
 async fn get_nat_type_(ms_timeout: u64) -> ResultType<i32> {
     let mut c = connect(ms_timeout, "").await?;

@@ -651,7 +651,7 @@ class _DesktopTabState extends State<DesktopTab>
                         Offstage(
                             offstage: !showTitle,
                             child: const Text(
-                              "RustDesk",
+                              "IzzbieDesk",
                               style: TextStyle(fontSize: 13),
                             ).marginOnly(left: 2))
                       ]).marginOnly(
@@ -1328,6 +1328,9 @@ class AddButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (appName.toLowerCase() == 'izzbiedesk') {
+      return const SizedBox.shrink();
+    }
     return ActionIcon(
         message: 'New Connection',
         icon: IconFont.add,

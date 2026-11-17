@@ -281,20 +281,25 @@ impl RendezvousMediator {
     }
 
     pub async fn start_all() {
-        crate::test_nat_type();
+        let direct_only = crate::common::is_direct_only_product();
+        if !direct_only {
+            crate::test_nat_type();
+        }
         if config::is_outgoing_only() {
             loop {
                 sleep(1.).await;
             }
         }
-        crate::hbbs_http::sync::start();
+        if !direct_only {
+            crate::hbbs_http::sync::start();
+        }
         #[cfg(target_os = "windows")]
         if crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
         }
         check_zombie();
         let server = new_server();
-        if config::option2bool("stop-service", &Config::get_option("stop-service")) {
+        if !direct_only && config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }
         let server_cloned = server.clone();
@@ -305,12 +310,20 @@ impl RendezvousMediator {
         let start_lan_listening = true;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let start_lan_listening = crate::platform::is_installed();
-        if start_lan_listening {
+        if start_lan_listening && !direct_only {
             std::thread::spawn(move || {
                 allow_err!(super::lan::start_listening());
             });
         }
         scrap::codec::test_av1();
+        if direct_only {
+            // The direct listener above is the only network service in this
+            // product. Keep the server process alive for existing sessions,
+            // without entering the rendezvous registration loop.
+            loop {
+                sleep(1.).await;
+            }
+        }
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
         loop {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
@@ -1358,7 +1371,8 @@ async fn direct_server(server: ServerPtr) {
         let disabled = !option2bool(
             OPTION_DIRECT_SERVER,
             &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
+        ) || (!crate::common::is_direct_only_product()
+            && option2bool("stop-service", &Config::get_option("stop-service")));
         if !disabled && listener.is_none() {
             port = get_direct_port();
             match hbb_common::tcp::listen_any(port as _).await {

@@ -2281,6 +2281,27 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     return true;
   }
 
+  // IzzbieDesk accepts only encrypted-network IP targets. Reject malformed
+  // hostnames/device IDs before creating a session window; the Rust connector
+  // performs the same check for command-line callers.
+  final directOnly = bind.mainGetAppNameSync().toLowerCase() == 'izzbiedesk';
+  if (directOnly) {
+    for (var i = 0; i < args.length; i++) {
+      if (args[i] == '--connect' ||
+          args[i] == '--play' ||
+          args[i] == '--file-transfer' ||
+          args[i] == '--view-camera' ||
+          args[i] == '--port-forward' ||
+          args[i] == '--rdp' ||
+          args[i] == '--terminal') {
+        if (i + 1 >= args.length || !_isDirectIpTarget(args[i + 1])) {
+          debugPrint('Rejected non-IP IzzbieDesk connection target');
+          return true;
+        }
+      }
+    }
+  }
+
   UriLinkType? type;
   String? id;
   String? password;
@@ -2386,6 +2407,55 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
 
   return false;
+}
+
+bool _isDirectIpTarget(String target) {
+  final value = target.trim();
+  if (value.isEmpty || value.contains(RegExp(r'[^0-9a-fA-F:\[\].]'))) {
+    return false;
+  }
+  final bracketed = RegExp(r'^\[([0-9a-fA-F:]+)\](?::([0-9]+))?$')
+      .firstMatch(value);
+  if (bracketed != null) {
+    return _validIpLiteral(bracketed.group(1)!, bracketed.group(2));
+  }
+  final colonCount = ':'.allMatches(value).length;
+  if (colonCount > 1) {
+    return _validIpLiteral(value, null);
+  }
+  final parts = value.split(':');
+  if (parts.length == 1 || parts.length == 2) {
+    if (!_validIpv4(parts.first)) return false;
+    return parts.length == 1 || _validPort(parts[1]);
+  }
+  return false;
+}
+
+bool _validIpLiteral(String ip, String? port) =>
+    ip.contains(':') ? _validIpv6(ip) && (port == null || _validPort(port)) :
+    _validIpv4(ip) && (port == null || _validPort(port));
+
+bool _validIpv4(String value) {
+  final parts = value.split('.');
+  return parts.length == 4 &&
+      parts.every((part) =>
+          part.isNotEmpty &&
+          part.length <= 3 &&
+          int.tryParse(part) != null &&
+          int.parse(part) <= 255);
+}
+
+bool _validIpv6(String value) {
+  if (value.isEmpty || value.split('::').length > 2) return false;
+  final groups = value.split(':');
+  return groups.every((group) =>
+      group.isEmpty ||
+      (group.length <= 4 && int.tryParse(group, radix: 16) != null));
+}
+
+bool _validPort(String value) {
+  final port = int.tryParse(value);
+  return port != null && port > 0 && port <= 65535;
 }
 
 List<String>? urlLinkToCmdArgs(Uri uri) {

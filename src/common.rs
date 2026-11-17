@@ -121,6 +121,7 @@ impl Drop for SimpleCallOnReturn {
 }
 
 pub fn global_init() -> bool {
+    apply_product_identity();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     #[cfg(target_os = "linux")]
@@ -130,6 +131,78 @@ pub fn global_init() -> bool {
         }
     }
     true
+}
+
+pub const PRODUCT_NAME: &str = "IzzbieDesk";
+
+pub fn apply_product_identity() {
+    if let Ok(mut app_name) = config::APP_NAME.write() {
+        *app_name = PRODUCT_NAME.to_owned();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        migrate_legacy_product_config();
+        if is_direct_only_product() {
+            Config::set_option("stop-service".to_owned(), String::new());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn migrate_legacy_product_config() {
+    let current_file = Config::file();
+    let current_config2_file = config::Config2::file();
+    let Some(current_dir) = current_file.parent() else {
+        return;
+    };
+    let Some(preferences_dir) = current_dir.parent() else {
+        return;
+    };
+    let legacy_dir = preferences_dir.join(format!(
+        "{}.RustDesk",
+        config::ORG.read().unwrap().as_str()
+    ));
+    if !legacy_dir.is_dir() {
+        return;
+    }
+
+    let migrated_main_config = !current_file.exists() && legacy_dir.join("RustDesk.toml").is_file();
+    let migrated_options_config =
+        !current_config2_file.exists() && legacy_dir.join("RustDesk2.toml").is_file();
+    if let Err(error) = copy_legacy_config_tree(&legacy_dir, current_dir) {
+        log::warn!("Failed to migrate an existing IzzbieDesk configuration: {error}");
+        return;
+    }
+    if migrated_main_config || migrated_options_config {
+        Config::set_option("direct-server".to_owned(), String::new());
+        Config::set_option("direct-access-port".to_owned(), String::new());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn copy_legacy_config_tree(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(destination)?;
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let migrated_name = name
+            .strip_prefix("RustDesk")
+            .map(|suffix| format!("IzzbieDesk{suffix}"))
+            .unwrap_or_else(|| name.into_owned());
+        let target = destination.join(migrated_name);
+        if file_type.is_dir() {
+            copy_legacy_config_tree(&entry.path(), &target)?;
+        } else if file_type.is_file() && !target.exists() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn global_clean() {}
@@ -685,6 +758,9 @@ impl CheckTestNatType {
 
 impl Drop for CheckTestNatType {
     fn drop(&mut self) {
+        if is_direct_only_product() {
+            return;
+        }
         let is_direct = Config::get_socks().is_none() && !config::use_ws();
         if self.is_direct != is_direct {
             test_nat_type();
@@ -693,6 +769,9 @@ impl Drop for CheckTestNatType {
 }
 
 pub fn test_nat_type() {
+    if is_direct_only_product() {
+        return;
+    }
     test_ipv6_sync();
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {
@@ -789,6 +868,9 @@ async fn test_nat_type_() -> ResultType<bool> {
 }
 
 pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, bool) {
+    if is_direct_only_product() {
+        return (String::new(), Vec::new(), false);
+    }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let (mut a, mut b) = get_rendezvous_server_(ms_timeout);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -837,12 +919,18 @@ pub async fn get_nat_type(_ms_timeout: u64) -> i32 {
 #[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub async fn get_nat_type(ms_timeout: u64) -> i32 {
+    if is_direct_only_product() {
+        return Config::get_nat_type();
+    }
     crate::ipc::get_nat_type(ms_timeout).await
 }
 
 // used for client to test which server is faster in case stop-servic=Y
 #[tokio::main(flavor = "current_thread")]
 async fn test_rendezvous_server_() {
+    if is_direct_only_product() {
+        return;
+    }
     let servers = Config::get_rendezvous_servers();
     if servers.len() <= 1 {
         return;
@@ -870,10 +958,16 @@ async fn test_rendezvous_server_() {
 }
 
 pub fn test_rendezvous_server() {
+    if is_direct_only_product() {
+        return;
+    }
     std::thread::spawn(test_rendezvous_server_);
 }
 
 pub fn refresh_rendezvous_server() {
+    if is_direct_only_product() {
+        return;
+    }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     test_rendezvous_server();
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1211,6 +1305,13 @@ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
 #[inline]
 pub fn get_app_name() -> String {
     hbb_common::config::APP_NAME.read().unwrap().clone()
+}
+
+/// IzzbieDesk is deliberately a direct-IP-only product. Keep this decision in
+/// the product layer so the shared hbb_common submodule remains unchanged.
+#[inline]
+pub fn is_direct_only_product() -> bool {
+    get_app_name().eq_ignore_ascii_case(PRODUCT_NAME)
 }
 
 #[inline]
@@ -3066,6 +3167,21 @@ pub fn is_direct_ip_access(peer: &str) -> bool {
     hbb_common::is_ip_str(peer) || hbb_common::is_domain_port_str(peer)
 }
 
+/// Validate the target syntax accepted by IzzbieDesk's direct connector.
+/// Bare IPs use the default direct port; an explicit port must be a valid
+/// non-zero TCP port. Hostnames and RustDesk device IDs are intentionally not
+/// accepted here.
+pub fn is_valid_direct_ip_target(peer: &str) -> bool {
+    use std::net::{IpAddr, SocketAddr};
+
+    if peer.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    peer.parse::<SocketAddr>()
+        .map(|addr| addr.port() != 0)
+        .unwrap_or(false)
+}
+
 // Align the maximum length of the peer id to the maximum length of the peer id in the server.
 const MAX_UNTRUSTED_PEER_ID_LEN: usize = 253;
 const UNTRUSTED_PEER_ID_FORBIDDEN_CHARS: &[char] = &['"', '<', '>', '/', '\\', '|', '?', '*'];
@@ -3618,5 +3734,17 @@ mod tests {
         // `decode_id_pk` is the same blob minus the fingerprint, so the field is invisible to
         // non-WebRTC handshakes.
         assert_eq!(decode_id_pk(&signed, &pk).unwrap(), (id, their_pk));
+    }
+
+    #[test]
+    fn direct_ip_target_validation_rejects_ids_and_hosts() {
+        assert!(is_valid_direct_ip_target("10.0.0.7"));
+        assert!(is_valid_direct_ip_target("10.0.0.7:21118"));
+        assert!(is_valid_direct_ip_target("[fd00::7]:21118"));
+        assert!(is_valid_direct_ip_target("fd00::7"));
+        assert!(!is_valid_direct_ip_target("10.0.0.7:0"));
+        assert!(!is_valid_direct_ip_target("example.invalid:21118"));
+        assert!(!is_valid_direct_ip_target("123456789"));
+        assert!(!is_valid_direct_ip_target("10.0.0.7:70000"));
     }
 }

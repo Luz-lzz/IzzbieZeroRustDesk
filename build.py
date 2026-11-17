@@ -944,9 +944,25 @@ def build_flutter_dmg(version, features):
     # so the universal-by-default ARCHS_STANDARD doesn't try to link a missing slice.
     # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
     mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
+    # The service is packaged and signed after Flutter finishes. Remove a stale
+    # unsigned copy before Xcode signs the app during incremental builds.
+    system2('rm -f ./build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/service')
     system2(
         f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release')
-    system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/RustDesk.app/Contents/MacOS/')
+    system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/')
+    app_path = './build/macos/Build/Products/Release/IzzbieDesk.app'
+    signing_identity = os.environ.get('MACOS_CODESIGN_IDENTITY') or \
+        'Developer ID Application: Izzbie, LLC (899GNQRPG7)'
+    subprocess.run(
+        [
+            'bash',
+            '../.github/scripts/sign-macos-app.sh',
+            app_path,
+            signing_identity,
+            'macos/Runner/Release.entitlements',
+        ],
+        check=True,
+    )
     '''
     system2(
         "create-dmg --volname \"RustDesk Installer\" --window-pos 200 120 --window-size 800 400 --icon-size 100 --app-drop-link 600 185 --icon RustDesk.app 200 190 --hide-extension RustDesk.app rustdesk.dmg ./build/macos/Build/Products/Release/RustDesk.app")

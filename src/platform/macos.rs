@@ -216,8 +216,319 @@ fn unsafe_is_can_screen_recording(prompt: bool) -> bool {
     can_record_screen
 }
 
+/// Stable results returned by the synchronous first-install transaction.
+///
+/// These values are intentionally independent of localized output so callers
+/// such as IzzbieUI can report the final state without parsing log text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacServiceInstallResult {
+    Success,
+    UserCancelled,
+    InstallFailed,
+    ConfigFailed,
+    ServiceStartFailed,
+    ApplicationMissing,
+    InvalidSignature,
+}
+
+impl MacServiceInstallResult {
+    pub const EXIT_SUCCESS: i32 = 0;
+    pub const EXIT_USER_CANCELLED: i32 = 10;
+    pub const EXIT_INSTALL_FAILED: i32 = 20;
+    pub const EXIT_CONFIG_FAILED: i32 = 21;
+    pub const EXIT_SERVICE_START_FAILED: i32 = 22;
+    pub const EXIT_APPLICATION_MISSING: i32 = 30;
+    pub const EXIT_INVALID_SIGNATURE: i32 = 31;
+
+    pub const fn exit_code(self) -> i32 {
+        match self {
+            Self::Success => Self::EXIT_SUCCESS,
+            Self::UserCancelled => Self::EXIT_USER_CANCELLED,
+            Self::InstallFailed => Self::EXIT_INSTALL_FAILED,
+            Self::ConfigFailed => Self::EXIT_CONFIG_FAILED,
+            Self::ServiceStartFailed => Self::EXIT_SERVICE_START_FAILED,
+            Self::ApplicationMissing => Self::EXIT_APPLICATION_MISSING,
+            Self::InvalidSignature => Self::EXIT_INVALID_SIGNATURE,
+        }
+    }
+
+    pub const fn is_success(self) -> bool {
+        matches!(self, Self::Success)
+    }
+}
+
+fn launchd_job_running(label: &str) -> bool {
+    std::process::Command::new("/bin/launchctl")
+        .args(["print", label])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("state = running")
+        })
+}
+
+pub fn services_running() -> bool {
+    let full_name = crate::get_full_name();
+    let daemon_label = format!("system/{}_service", full_name);
+    let active_uid = get_active_userid();
+    let gui_domain = format!("gui/{}", active_uid);
+    let gui_domain_available = !active_uid.is_empty()
+        && std::process::Command::new("/bin/launchctl")
+            .args(["print", gui_domain.as_str()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    let agent_domain = if gui_domain_available {
+        gui_domain
+    } else {
+        "system".to_owned()
+    };
+    let agent_label = format!("{}/{}_server", agent_domain, full_name);
+    launchd_job_running(&daemon_label) && launchd_job_running(&agent_label)
+}
+
+fn current_izzbiedesk_app() -> Result<PathBuf, MacServiceInstallResult> {
+    let executable = std::env::current_exe()
+        .map_err(|_| MacServiceInstallResult::ApplicationMissing)?;
+    let Some(app_path) = executable
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    else {
+        return Err(MacServiceInstallResult::ApplicationMissing);
+    };
+    if app_path.file_name() != Some(std::ffi::OsStr::new("IzzbieDesk.app")) {
+        return Err(MacServiceInstallResult::ApplicationMissing);
+    }
+    Ok(app_path.to_path_buf())
+}
+
+fn validate_izzbiedesk_installation(
+    app_path: &Path,
+) -> Result<(), MacServiceInstallResult> {
+    use std::os::unix::fs::PermissionsExt;
+
+    const BUNDLE_ID: &str = "net.izzbie.IzzbieDesk";
+    const BUNDLE_EXECUTABLE: &str = "IzzbieDesk";
+    const TEAM_ID: &str = "899GNQRPG7";
+
+    let app_metadata = match std::fs::symlink_metadata(app_path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(MacServiceInstallResult::ApplicationMissing);
+        }
+        Err(_) => return Err(MacServiceInstallResult::InvalidSignature),
+    };
+    if !app_metadata.file_type().is_dir() || app_metadata.file_type().is_symlink() {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+
+    let info_plist = app_path.join("Contents/Info.plist");
+    let info_metadata = std::fs::symlink_metadata(&info_plist)
+        .map_err(|_| MacServiceInstallResult::InvalidSignature)?;
+    if !info_metadata.file_type().is_file() || info_metadata.file_type().is_symlink() {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+    let bundle_id = read_bundle_plist_value(app_path, "CFBundleIdentifier")
+        .map_err(|_| MacServiceInstallResult::InvalidSignature)?;
+    let bundle_executable = read_bundle_plist_value(app_path, "CFBundleExecutable")
+        .map_err(|_| MacServiceInstallResult::InvalidSignature)?;
+    if bundle_id != BUNDLE_ID || bundle_executable != BUNDLE_EXECUTABLE {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+
+    let executable_path = app_path.join("Contents/MacOS").join(BUNDLE_EXECUTABLE);
+    let executable_metadata = std::fs::symlink_metadata(&executable_path)
+        .map_err(|_| MacServiceInstallResult::InvalidSignature)?;
+    if !executable_metadata.file_type().is_file()
+        || executable_metadata.file_type().is_symlink()
+        || executable_metadata.permissions().mode() & 0o111 == 0
+    {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+
+    let verified = std::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(app_path)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !verified {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+    let details = std::process::Command::new("/usr/bin/codesign")
+        .args(["--display", "--verbose=4"])
+        .arg(app_path)
+        .output()
+        .map_err(|_| MacServiceInstallResult::InvalidSignature)?;
+    if !details.status.success() {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+    let details = String::from_utf8_lossy(&details.stderr);
+    let expected_team_id = format!("TeamIdentifier={TEAM_ID}");
+    if !details
+        .lines()
+        .any(|line| line.trim() == expected_team_id)
+    {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+    Ok(())
+}
+
+/// Run the complete macOS service installation transaction synchronously.
+///
+/// The AppleScript performs the privileged file/configuration/bootstrap work
+/// behind one authorization prompt and returns a stable marker. This function
+/// translates that marker into a typed result for CLI and native bridge callers.
+pub fn install_service_sync() -> MacServiceInstallResult {
+    const INSTALLED_APP_PATH: &str = "/Applications/IzzbieDesk.app";
+
+    let app_name = crate::get_app_name();
+    if validate_install_app_name(&app_name).is_err() {
+        log::error!("IzzbieDesk service install rejected an invalid application name");
+        return MacServiceInstallResult::InstallFailed;
+    }
+    let source_app = match current_izzbiedesk_app() {
+        Ok(path) => path,
+        Err(result) => {
+            log::error!("Failed to locate the current IzzbieDesk application: {:?}", result);
+            return result;
+        }
+    };
+    if let Err(result) = validate_izzbiedesk_installation(&source_app) {
+        log::error!("IzzbieDesk source application validation failed: {:?}", result);
+        return result;
+    }
+
+    let installed_app = Path::new(INSTALLED_APP_PATH);
+    let installed_app_exists = match std::fs::symlink_metadata(installed_app) {
+        Ok(_) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => {
+            log::error!("Failed to inspect the installed IzzbieDesk application: {}", err);
+            return MacServiceInstallResult::InvalidSignature;
+        }
+    };
+    if installed_app_exists {
+        if let Err(result) = validate_izzbiedesk_installation(installed_app) {
+            log::error!("Installed IzzbieDesk application validation failed: {:?}", result);
+            return MacServiceInstallResult::InvalidSignature;
+        }
+    }
+    if installed_app_exists && is_installed_daemon(false) && services_running() {
+        return MacServiceInstallResult::Success;
+    }
+
+    let Some(install_script) = PRIVILEGES_SCRIPTS_DIR.get_file("install.scpt") else {
+        log::error!("IzzbieDesk service install script is missing");
+        return MacServiceInstallResult::InstallFailed;
+    };
+    let Some(install_script_body) = install_script.contents_utf8().map(correct_app_name) else {
+        log::error!("IzzbieDesk service install script is invalid UTF-8");
+        return MacServiceInstallResult::InstallFailed;
+    };
+    let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
+        log::error!("IzzbieDesk daemon plist is missing");
+        return MacServiceInstallResult::InstallFailed;
+    };
+    let Some(daemon_plist_body) = daemon_plist.contents_utf8().map(correct_app_name) else {
+        log::error!("IzzbieDesk daemon plist is invalid UTF-8");
+        return MacServiceInstallResult::InstallFailed;
+    };
+    let Some(agent_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("agent.plist") else {
+        log::error!("IzzbieDesk agent plist is missing");
+        return MacServiceInstallResult::InstallFailed;
+    };
+    let Some(agent_plist_body) = agent_plist.contents_utf8().map(correct_app_name) else {
+        log::error!("IzzbieDesk agent plist is invalid UTF-8");
+        return MacServiceInstallResult::InstallFailed;
+    };
+
+    let output = match std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(install_script_body)
+        .arg(&source_app)
+        .arg(daemon_plist_body)
+        .arg(agent_plist_body)
+        .arg(get_active_username())
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) => {
+            log::error!("Failed to run IzzbieDesk service installer: {}", err);
+            return MacServiceInstallResult::InstallFailed;
+        }
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let result_text = format!("{}\n{}", stdout, stderr);
+
+    if result_text.contains("IZZBIE_CANCELLED")
+        || result_text.contains("User canceled")
+        || result_text.contains("(-128)")
+    {
+        log::info!("IzzbieDesk service installer result: user-cancelled");
+        return MacServiceInstallResult::UserCancelled;
+    }
+    if result_text.contains("IZZBIE_APP_INVALID") {
+        log::error!("IzzbieDesk service installer result: invalid-application");
+        return MacServiceInstallResult::InvalidSignature;
+    }
+    if result_text.contains("IZZBIE_CONFIG_FAILED") {
+        log::error!("IzzbieDesk service installer result: config-failed");
+        return MacServiceInstallResult::ConfigFailed;
+    }
+    if result_text.contains("IZZBIE_DAEMON_FAILED")
+        || result_text.contains("IZZBIE_AGENT_FAILED")
+    {
+        log::error!("IzzbieDesk service installer result: service-start-failed");
+        return MacServiceInstallResult::ServiceStartFailed;
+    }
+    if result_text.contains("IZZBIE_PLIST_FAILED")
+        || result_text.contains("IZZBIE_INSTALL_ERROR")
+    {
+        log::error!("IzzbieDesk service installer result: install-failed");
+        return MacServiceInstallResult::InstallFailed;
+    }
+    if !output.status.success() {
+        log::error!(
+            "IzzbieDesk service installer exited with status {}",
+            output.status
+        );
+        return MacServiceInstallResult::InstallFailed;
+    }
+    if !result_text.contains("IZZBIE_OK") {
+        log::error!("IzzbieDesk service installer returned no stable result marker");
+        return MacServiceInstallResult::ServiceStartFailed;
+    }
+
+    if let Err(result) = validate_izzbiedesk_installation(installed_app) {
+        log::error!(
+            "IzzbieDesk installed application validation failed after installation: {:?}",
+            result
+        );
+        return result;
+    }
+    let daemon = format!("{}_service.plist", crate::get_full_name());
+    let agent = format!("{}_server.plist", crate::get_full_name());
+    if !std::path::Path::new(&format!("/Library/LaunchDaemons/{}", daemon)).exists()
+        || !std::path::Path::new(&format!("/Library/LaunchAgents/{}", agent)).exists()
+    {
+        log::error!("IzzbieDesk service installer reported success without both plist files");
+        return MacServiceInstallResult::InstallFailed;
+    }
+    if !services_running() {
+        log::error!("IzzbieDesk launchd jobs were not running after installation");
+        return MacServiceInstallResult::ServiceStartFailed;
+    }
+    log::info!("IzzbieDesk service installer result: success");
+    MacServiceInstallResult::Success
+}
+
+/// Compatibility wrapper for existing internal callers.
 pub fn install_service() -> bool {
-    is_installed_daemon(false)
+    install_service_sync().is_success()
 }
 
 // Remember to check if `update_daemon_agent()` need to be changed if changing `is_installed_daemon()`.
@@ -259,19 +570,30 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
         return false;
     };
 
+    let source_app = match current_izzbiedesk_app() {
+        Ok(path) => path,
+        Err(result) => {
+            log::error!("Failed to locate the current IzzbieDesk application: {:?}", result);
+            return false;
+        }
+    };
     std::thread::spawn(move || {
         match std::process::Command::new("osascript")
             .arg("-e")
             .arg(install_script_body)
+            .arg(&source_app)
             .arg(daemon_plist_body)
             .arg(agent_plist_body)
             .arg(&get_active_username())
-            .status()
+            .output()
         {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
             }
-            _ => {
+            Ok(output)
+                if output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("IZZBIE_OK") =>
+            {
                 let installed = std::path::Path::new(&agent_plist_file).exists();
                 log::info!("Agent file {} installed: {}", agent_plist_file, installed);
                 if installed {
@@ -281,6 +603,12 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
                         .status()
                         .ok();
                 }
+            }
+            Ok(output) => {
+                log::error!(
+                    "service installer failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
         }
     });

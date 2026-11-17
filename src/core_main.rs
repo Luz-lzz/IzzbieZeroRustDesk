@@ -47,6 +47,7 @@ pub fn core_main() -> Option<CoreMainAction> {
         return None;
     }
     crate::load_custom_client();
+    crate::common::apply_product_identity();
     #[cfg(windows)]
     if !crate::platform::windows::bootstrap() {
         // return None to terminate the process
@@ -371,6 +372,13 @@ pub fn core_main() -> Option<CoreMainAction> {
             return None;
         } else if args[0] == "--install-service" {
             log::info!("start --install-service");
+            #[cfg(target_os = "macos")]
+            {
+                let result = crate::platform::macos::install_service_sync();
+                print_mac_service_result(result);
+                std::process::exit(result.exit_code());
+            }
+            #[cfg(not(target_os = "macos"))]
             crate::platform::install_service();
             return None;
         } else if args[0] == "--uninstall-service" {
@@ -381,6 +389,8 @@ pub fn core_main() -> Option<CoreMainAction> {
             log::info!("start --service");
             crate::start_os_service();
             return None;
+        } else if args[0] == "--remote-access" {
+            return handle_remote_access_command(&args);
         } else if args[0] == "--server" {
             log::info!("start --server with user {}", crate::username());
             #[cfg(target_os = "linux")]
@@ -527,7 +537,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             return None;
         } else if args[0] == "--assign" {
-            if config::Config::no_register_device() {
+            if crate::common::is_direct_only_product() || config::Config::no_register_device() {
                 println!("Cannot assign an unregistrable device!");
             } else if crate::platform::is_installed() && is_root() {
                 let max = args.len() - 1;
@@ -747,6 +757,376 @@ fn import_config(path: &str) {
             log::info!("config2 written");
         }
     }
+}
+
+const REMOTE_ACCESS_EXIT_INVALID_ARGS: i32 = 2;
+const REMOTE_ACCESS_EXIT_UNSUPPORTED: i32 = 3;
+const REMOTE_ACCESS_EXIT_CONFIG_FAILED: i32 = 21;
+
+fn remote_access_result_json(
+    result: &str,
+    code: i32,
+    error: Option<&str>,
+) -> String {
+    serde_json::json!({
+        "result": result,
+        "code": code,
+        "error": error,
+    })
+    .to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn print_mac_service_result(result: crate::platform::macos::MacServiceInstallResult) {
+    let (name, code) = match result {
+        crate::platform::macos::MacServiceInstallResult::Success => (
+            "success",
+            crate::platform::macos::MacServiceInstallResult::EXIT_SUCCESS,
+        ),
+        crate::platform::macos::MacServiceInstallResult::UserCancelled => (
+            "user-cancelled",
+            crate::platform::macos::MacServiceInstallResult::EXIT_USER_CANCELLED,
+        ),
+        crate::platform::macos::MacServiceInstallResult::InstallFailed => (
+            "install-failed",
+            crate::platform::macos::MacServiceInstallResult::EXIT_INSTALL_FAILED,
+        ),
+        crate::platform::macos::MacServiceInstallResult::ConfigFailed => (
+            "config-failed",
+            crate::platform::macos::MacServiceInstallResult::EXIT_CONFIG_FAILED,
+        ),
+        crate::platform::macos::MacServiceInstallResult::ServiceStartFailed => (
+            "service-start-failed",
+            crate::platform::macos::MacServiceInstallResult::EXIT_SERVICE_START_FAILED,
+        ),
+        crate::platform::macos::MacServiceInstallResult::ApplicationMissing => (
+            "application-missing",
+            crate::platform::macos::MacServiceInstallResult::EXIT_APPLICATION_MISSING,
+        ),
+        crate::platform::macos::MacServiceInstallResult::InvalidSignature => (
+            "invalid-signature",
+            crate::platform::macos::MacServiceInstallResult::EXIT_INVALID_SIGNATURE,
+        ),
+    };
+    println!("{}", remote_access_result_json(name, code, None));
+}
+
+fn read_remote_access_password() -> Result<String, String> {
+    use std::io::Read;
+
+    let max_bytes = (config::ENCRYPT_MAX_LEN.saturating_mul(4).saturating_add(4)) as u64;
+    let mut password = String::new();
+    std::io::stdin()
+        .take(max_bytes)
+        .read_to_string(&mut password)
+        .map_err(|_| "failed to read fixed password from standard input".to_owned())?;
+    if password.is_empty() || password.chars().count() > config::ENCRYPT_MAX_LEN {
+        return Err("fixed password is invalid".to_owned());
+    }
+    Ok(password)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn handle_remote_access_command(_args: &[String]) -> Option<CoreMainAction> {
+    println!(
+        "{}",
+        remote_access_result_json(
+            "unsupported",
+            REMOTE_ACCESS_EXIT_UNSUPPORTED,
+            Some("remote access management is currently supported only on macOS"),
+        )
+    );
+    std::process::exit(REMOTE_ACCESS_EXIT_UNSUPPORTED);
+}
+
+#[cfg(target_os = "macos")]
+fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
+    let Some(action) = args.get(1).map(String::as_str) else {
+        println!(
+            "{}",
+            remote_access_result_json(
+                "invalid-arguments",
+                REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                Some("expected enable <port> --password-stdin, disable, or status"),
+            )
+        );
+        std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+    };
+
+    match action {
+        "enable" => {
+            if args.len() != 4 || args[3] != "--password-stdin" {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected enable <port> --password-stdin"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            let Ok(port) = args[2].parse::<u16>() else {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("port must be between 1 and 65535"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            };
+            if port == 0 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("port is invalid"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+
+            let password = match read_remote_access_password() {
+                Ok(password) => password,
+                Err(error) => {
+                    println!(
+                        "{}",
+                        remote_access_result_json(
+                            "invalid-arguments",
+                            REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                            Some(&error),
+                        )
+                    );
+                    std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+                }
+            };
+
+            let service_running_before = remote_access_service_running();
+            #[cfg(target_os = "macos")]
+            {
+                if !service_running_before {
+                    if let Err(error) = persist_remote_access_config(port, Some(&password), true) {
+                        println!(
+                            "{}",
+                            remote_access_result_json("config-failed", REMOTE_ACCESS_EXIT_CONFIG_FAILED, Some(&error))
+                        );
+                        std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+                    }
+                    let result = crate::platform::macos::install_service_sync();
+                    if !result.is_success() {
+                        let _ = persist_remote_access_config(0, None, false);
+                        print_mac_service_result(result);
+                        std::process::exit(result.exit_code());
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                if !service_running_before {
+                    if let Err(error) = persist_remote_access_config(port, Some(&password), true) {
+                        println!(
+                            "{}",
+                            remote_access_result_json("config-failed", REMOTE_ACCESS_EXIT_CONFIG_FAILED, Some(&error))
+                        );
+                        std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+                    }
+                    if !crate::platform::install_service() {
+                        println!("{}", remote_access_result_json("install-failed", REMOTE_ACCESS_EXIT_UNSUPPORTED, Some("service installation failed")));
+                        std::process::exit(REMOTE_ACCESS_EXIT_UNSUPPORTED);
+                    }
+                }
+            }
+
+            if let Err(error) = sync_remote_access_config(port, Some(&password), true) {
+                println!(
+                    "{}",
+                    remote_access_result_json("config-failed", REMOTE_ACCESS_EXIT_CONFIG_FAILED, Some(&error))
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+            }
+            println!(
+                "{}",
+                remote_access_result_json("success", 0, None)
+            );
+            std::process::exit(0);
+        }
+        "disable" => {
+            if args.len() != 2 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected disable"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            if let Err(error) = sync_remote_access_config(0, None, false) {
+                println!(
+                    "{}",
+                    remote_access_result_json("config-failed", REMOTE_ACCESS_EXIT_CONFIG_FAILED, Some(&error))
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+            }
+            println!(
+                "{}",
+                remote_access_result_json("success", 0, None)
+            );
+            std::process::exit(0);
+        }
+        "status" => {
+            if args.len() != 2 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected status"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            println!("{}", remote_access_status_json());
+            std::process::exit(0);
+        }
+        _ => {
+            println!(
+                "{}",
+                remote_access_result_json(
+                    "invalid-arguments",
+                    REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                    Some("unknown remote access action"),
+                )
+            );
+            std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+        }
+    }
+}
+
+fn remote_access_service_installed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::is_installed_daemon(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::platform::is_installed()
+    }
+}
+
+fn persist_remote_access_config(
+    port: u16,
+    password: Option<&str>,
+    enabled: bool,
+) -> Result<(), String> {
+    if enabled {
+        let password = password.ok_or_else(|| "fixed password is required".to_owned())?;
+        if !config::Config::set_permanent_password(password) {
+            return Err("fixed password was not saved".to_owned());
+        }
+    }
+    if enabled {
+        config::Config::set_option(
+            "direct-access-port".to_owned(),
+            port.to_string(),
+        );
+    }
+    config::Config::set_option(
+        "direct-server".to_owned(),
+        if enabled { "Y".to_owned() } else { String::new() },
+    );
+    if enabled {
+        if config::Config::get_option("direct-server") != "Y"
+            || config::Config::get_option("direct-access-port") != port.to_string()
+            || !config::Config::has_permanent_password()
+        {
+            return Err("remote access configuration was not persisted".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn sync_remote_access_config(
+    port: u16,
+    password: Option<&str>,
+    enabled: bool,
+) -> Result<(), String> {
+    if !remote_access_service_running() {
+        if enabled {
+            return Err("IzzbieDesk server is not running".to_owned());
+        }
+        return persist_remote_access_config(port, password, enabled);
+    }
+    if enabled {
+        let password = password.ok_or_else(|| "fixed password is required".to_owned())?;
+        crate::ipc::set_permanent_password(password.to_owned())
+            .map_err(|error| error.to_string())?;
+    }
+
+    let mut options = crate::ipc::get_options();
+    if enabled {
+        options.insert("direct-access-port".to_owned(), port.to_string());
+        options.insert("direct-server".to_owned(), "Y".to_owned());
+    } else {
+        options.remove("direct-server");
+    }
+    crate::ipc::set_options_with_ack(options.clone()).map_err(|error| error.to_string())?;
+    config::Config::set_options(options);
+    Ok(())
+}
+
+fn remote_access_service_running() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return crate::platform::macos::services_running();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        remote_access_service_installed()
+    }
+}
+
+fn remote_access_status_json() -> String {
+    let installed = remote_access_service_installed();
+    let enabled = config::Config::get_option("direct-server") == "Y";
+    let permissions = remote_access_permissions_json();
+    serde_json::json!({
+        "result": "success",
+        "code": 0,
+        "installed": installed,
+        "enabled": enabled,
+        "service": remote_access_service_running(),
+        "port": config::Config::get_option("direct-access-port")
+            .parse::<u16>().ok().filter(|port| *port > 0).unwrap_or(21118),
+        "permission": if permissions.values().any(|value| value == false) { "missing" } else { "available" },
+        "permissions": permissions,
+        "error": serde_json::Value::Null,
+    })
+    .to_string()
+}
+
+fn remote_access_permissions_json() -> serde_json::Map<String, serde_json::Value> {
+    let mut permissions = serde_json::Map::new();
+    #[cfg(target_os = "macos")]
+    {
+        permissions.insert(
+            "screenRecording".to_owned(),
+            serde_json::json!(crate::platform::macos::is_can_screen_recording(false)),
+        );
+        permissions.insert(
+            "accessibility".to_owned(),
+            serde_json::json!(crate::platform::macos::is_process_trusted(false)),
+        );
+        permissions.insert(
+            "inputMonitoring".to_owned(),
+            serde_json::json!(crate::platform::macos::is_can_input_monitoring(false)),
+        );
+    }
+    permissions
 }
 
 /// invoke a new connection
