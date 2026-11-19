@@ -13,6 +13,7 @@ import re
 import subprocess
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 
 # Captured at import, while cwd is still the repo root: before Python 3.9 the main script's __file__
@@ -53,6 +54,264 @@ def system2(cmd):
     if exit_code != 0:
         sys.stderr.write(f"Error occurred when executing: `{cmd}`. Exiting.\n")
         sys.exit(-1)
+
+
+MACOS_DEPLOYMENT_TARGET = '11.0.0'
+
+
+def _version_tuple(version):
+    parts = version.split('.')
+    if not 1 <= len(parts) <= 3 or not all(part.isdigit() for part in parts):
+        raise RuntimeError(f'Invalid Mach-O version: {version}')
+    return tuple(int(part) for part in parts) + (0,) * (3 - len(parts))
+
+
+def _iter_macho_files(app_root):
+    for path in app_root.rglob('*'):
+        if path.is_symlink() or not path.is_file():
+            continue
+        file_result = subprocess.run(
+            ['file', '-b', str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+        )
+        if file_result.returncode != 0:
+            raise RuntimeError(
+                f'Unable to inspect file type for {path}: {file_result.stderr.strip()}')
+        if 'Mach-O' in file_result.stdout:
+            yield path
+
+
+def _macho_architectures(path):
+    lipo_result = subprocess.run(
+        ['lipo', '-archs', str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    if lipo_result.returncode != 0:
+        raise RuntimeError(
+            f'Unable to inspect Mach-O architectures for {path}: '
+            f'{lipo_result.stderr.strip()}')
+    architectures = lipo_result.stdout.split()
+    if not architectures:
+        raise RuntimeError(f'No Mach-O architectures found for {path}')
+    return architectures
+
+
+def verify_universal2_macho_architectures(app_path):
+    required_architectures = {'arm64', 'x86_64'}
+    app_root = Path(app_path)
+    if not app_root.is_dir():
+        raise RuntimeError(f'Application bundle not found: {app_root}')
+
+    macho_count = 0
+    for path in _iter_macho_files(app_root):
+        architectures = set(_macho_architectures(path))
+        missing = required_architectures - architectures
+        if missing:
+            raise RuntimeError(
+                f'{path} is missing Universal 2 architecture(s): '
+                f'{", ".join(sorted(missing))}; found: '
+                f'{", ".join(sorted(architectures)) or "none"}')
+        macho_count += 1
+
+    if macho_count == 0:
+        raise RuntimeError(f'No Mach-O files found in application bundle: {app_root}')
+    print(f'Verified {macho_count} Universal 2 Mach-O files in {app_root}')
+
+
+def _read_macos_build_version(path, architecture):
+    result = subprocess.run(
+        ['vtool', '-arch', architecture, '-show-build', str(path)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            f'Unable to inspect Mach-O deployment target for {path} ({architecture}): '
+            f'{result.stderr.strip()}')
+    commands = re.findall(
+        r'Load command \d+\n.*?(?=\nLoad command \d+\n|\Z)',
+        result.stdout,
+        flags=re.DOTALL,
+    )
+    if len(commands) != 1:
+        raise RuntimeError(
+            f'Expected exactly one Mach-O build version for {path} ({architecture}); '
+            f'found {len(commands)}')
+    command = commands[0]
+    command_match = re.search(r'^\s*cmd\s+(\S+)\s*$', command, flags=re.MULTILINE)
+    if command_match is None:
+        raise RuntimeError(f'Malformed Mach-O build version for {path} ({architecture})')
+    command_name = command_match.group(1)
+
+    def field(name):
+        match = re.search(
+            r'^\s*' + re.escape(name) + r'\s+(\S+)\s*$',
+            command,
+            flags=re.MULTILINE,
+        )
+        if match is None:
+            raise RuntimeError(
+                f'Missing {name} in Mach-O build version for {path} ({architecture})')
+        return match.group(1)
+
+    if command_name == 'LC_BUILD_VERSION':
+        platform_name = field('platform')
+        if platform_name != 'MACOS':
+            raise RuntimeError(
+                f'Unexpected Mach-O platform for {path} ({architecture}): {platform_name}')
+        minimum = field('minos')
+        sdk = field('sdk')
+        _version_tuple(sdk)
+        tool_count = int(field('ntools'))
+        tools = re.findall(
+            r'^\s*tool\s+(\S+)\s*\n\s*version\s+(\S+)\s*$',
+            command,
+            flags=re.MULTILINE,
+        )
+        if len(tools) != tool_count:
+            raise RuntimeError(
+                f'Malformed Mach-O tool versions for {path} ({architecture}): '
+                f'expected {tool_count}, found {len(tools)}')
+        for _, tool_version in tools:
+            _version_tuple(tool_version)
+    elif command_name == 'LC_VERSION_MIN_MACOSX':
+        minimum = field('version')
+        sdk = field('sdk')
+        _version_tuple(sdk)
+        tools = []
+    else:
+        raise RuntimeError(
+            f'Unsupported Mach-O build version for {path} ({architecture}): '
+            f'{command_name}')
+
+    return {
+        'architecture': architecture,
+        'command': command_name,
+        'minimum': minimum,
+        'minimum_tuple': _version_tuple(minimum),
+        'sdk': sdk,
+        'tools': tools,
+    }
+
+
+def _collect_macos_build_versions(app_path):
+    app_root = Path(app_path)
+    if not app_root.is_dir():
+        raise RuntimeError(f'Application bundle not found: {app_root}')
+    build_versions = []
+    for path in _iter_macho_files(app_root):
+        records = [
+            _read_macos_build_version(path, architecture)
+            for architecture in _macho_architectures(path)
+        ]
+        build_versions.append((path, records))
+    if not build_versions:
+        raise RuntimeError(f'No Mach-O files found in application bundle: {app_root}')
+    return build_versions
+
+
+def normalize_macos_deployment_targets(app_path):
+    target_tuple = _version_tuple(MACOS_DEPLOYMENT_TARGET)
+    build_versions = _collect_macos_build_versions(app_path)
+
+    for path, records in build_versions:
+        for record in records:
+            if record['minimum_tuple'] > target_tuple:
+                raise RuntimeError(
+                    f'{path} ({record["architecture"]}) requires macOS '
+                    f'{record["minimum"]}, which is newer than '
+                    f'{MACOS_DEPLOYMENT_TARGET}')
+
+    for path, original_records in build_versions:
+        records_to_update = [
+            record for record in original_records
+            if record['minimum_tuple'] != target_tuple
+        ]
+        if not records_to_update:
+            continue
+        input_path = str(path)
+        temporary_paths = []
+        try:
+            for record in records_to_update:
+                descriptor, output_path = tempfile.mkstemp(
+                    prefix=f'.{path.name}.',
+                    suffix='.vtool',
+                    dir=str(path.parent),
+                )
+                os.close(descriptor)
+                temporary_paths.append(output_path)
+                command = ['vtool', '-arch', record['architecture']]
+                if record['command'] == 'LC_BUILD_VERSION':
+                    command.extend([
+                        '-set-build-version',
+                        'macos',
+                        MACOS_DEPLOYMENT_TARGET,
+                        record['sdk'],
+                    ])
+                    for tool, version in record['tools']:
+                        command.extend(['-tool', tool.lower(), version])
+                else:
+                    command.extend([
+                        '-set-version-min',
+                        'macos',
+                        MACOS_DEPLOYMENT_TARGET,
+                        record['sdk'],
+                    ])
+                command.extend(['-output', output_path, input_path])
+                result = subprocess.run(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=True,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f'Unable to normalize Mach-O deployment target for {path} '
+                        f'({record["architecture"]}): {result.stderr.strip()}')
+                input_path = output_path
+            updated_architectures = _macho_architectures(input_path)
+            expected_architectures = [
+                record['architecture'] for record in original_records
+            ]
+            if updated_architectures != expected_architectures:
+                raise RuntimeError(
+                    f'Mach-O architectures changed while normalizing {path}: '
+                    f'{updated_architectures}; expected {expected_architectures}')
+            for original_record in original_records:
+                updated_record = _read_macos_build_version(
+                    input_path, original_record['architecture'])
+                if updated_record['minimum_tuple'] != target_tuple:
+                    raise RuntimeError(
+                        f'{path} ({original_record["architecture"]}) was not normalized '
+                        f'to macOS {MACOS_DEPLOYMENT_TARGET}')
+                for field_name in ('command', 'sdk', 'tools'):
+                    if updated_record[field_name] != original_record[field_name]:
+                        raise RuntimeError(
+                            f'{path} ({original_record["architecture"]}) changed '
+                            f'{field_name} while normalizing the deployment target')
+            shutil.copymode(str(path), input_path)
+            os.replace(input_path, str(path))
+            temporary_paths.remove(input_path)
+        finally:
+            for temporary_path in temporary_paths:
+                if os.path.exists(temporary_path):
+                    os.remove(temporary_path)
+
+
+def verify_macos_deployment_targets(app_path):
+    target_tuple = _version_tuple(MACOS_DEPLOYMENT_TARGET)
+    for path, records in _collect_macos_build_versions(app_path):
+        for record in records:
+            if record['minimum_tuple'] != target_tuple:
+                raise RuntimeError(
+                    f'{path} ({record["architecture"]}) has macOS deployment target '
+                    f'{record["minimum"]}; expected {MACOS_DEPLOYMENT_TARGET}')
+    print(f'Verified macOS {MACOS_DEPLOYMENT_TARGET} for every Mach-O slice in {app_path}')
 
 
 def get_version():
@@ -932,25 +1191,41 @@ def build_deb_from_folder(version, binary_folder, want_drm=False):
 
 
 def build_flutter_dmg(version, features):
+    universal_stage = 'target/universal2/release'
     if not skip_cargo:
-        # set minimum osx build target, now is 10.14, which is the same as the flutter xcode project
-        system2(
-            f'MACOSX_DEPLOYMENT_TARGET=10.14 cargo build --locked --features {features} --release')
+        # Build both Rust slices with the same feature set and deployment target.
+        mac_targets = ('x86_64-apple-darwin', 'aarch64-apple-darwin')
+        for target in mac_targets:
+            system2(
+                f'MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --locked --target {target} '
+                f'--features {features} --release')
+        system2(f'mkdir -p {universal_stage}')
+        for artifact in ('liblibrustdesk.dylib', 'service'):
+            system2(
+                f'lipo -create target/x86_64-apple-darwin/release/{artifact} '
+                f'target/aarch64-apple-darwin/release/{artifact} '
+                f'-output {universal_stage}/{artifact}')
     # copy dylib
     system2(
-        "cp target/release/liblibrustdesk.dylib target/release/librustdesk.dylib")
+        f'cp {universal_stage}/liblibrustdesk.dylib {universal_stage}/librustdesk.dylib')
     os.chdir('flutter')
-    # cargo builds a single-arch dylib for the host; restrict Xcode to the same arch
-    # so the universal-by-default ARCHS_STANDARD doesn't try to link a missing slice.
-    # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
-    mac_arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
-    # The service is packaged and signed after Flutter finishes. Remove a stale
-    # unsigned copy before Xcode signs the app during incremental builds.
-    system2('rm -f ./build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/service')
-    system2(
-        f'FLUTTER_XCODE_ARCHS={mac_arch} FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES flutter build macos --release')
-    system2('cp -rf ../target/release/service ./build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/')
     app_path = './build/macos/Build/Products/Release/IzzbieDesk.app'
+    # Flutter incremental builds can retain files that are no longer produced.
+    # Remove only the expected generated bundle and reject unexpected path types.
+    if os.path.lexists(app_path):
+        if os.path.islink(app_path) or not os.path.isdir(app_path):
+            raise Exception(f'refusing to remove unexpected Flutter app path: {app_path}')
+        shutil.rmtree(app_path)
+    # FLUTTER_XCODE_* env vars are forwarded to xcodebuild as build settings.
+    system2(
+        'FLUTTER_XCODE_ARCHS="arm64 x86_64" FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO '
+        'FLUTTER_XCODE_CODE_SIGNING_ALLOWED=NO '
+        'flutter build macos --release')
+    system2(f'cp -rf ../{universal_stage}/service ./build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/')
+    verify_universal2_macho_architectures(app_path)
+    normalize_macos_deployment_targets(app_path)
+    verify_universal2_macho_architectures(app_path)
+    verify_macos_deployment_targets(app_path)
     signing_identity = os.environ.get('MACOS_CODESIGN_IDENTITY') or \
         'Developer ID Application: Izzbie, LLC (899GNQRPG7)'
     subprocess.run(

@@ -31,7 +31,7 @@ fi
 
 codesign "${sign_args[@]}" --generate-entitlement-der \
   --entitlements "$entitlements" "$app_path"
-codesign --verify --deep --strict --verbose=2 "$app_path"
+codesign --verify --deep --strict --verbose=4 "$app_path"
 
 actual_entitlements=$(codesign -d --entitlements :- "$app_path" 2>/dev/null)
 audio_input=$(plutil -extract 'com\.apple\.security\.device\.audio-input' raw - \
