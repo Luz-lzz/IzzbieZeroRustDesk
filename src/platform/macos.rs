@@ -54,6 +54,7 @@ static PRIVILEGES_SCRIPTS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/src/platform/privileges_scripts");
 static mut LATEST_SEED: i32 = 0;
 const UPDATE_CLEANUP_FAILED_AFTER_COMMIT: &str = "UPDATE_CLEANUP_FAILED_AFTER_COMMIT";
+const MACOS_SERVICE_EXECUTABLE: &str = "IzzbieDeskService";
 // `kill -9` may not work without administrator privileges.
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
 // Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
@@ -70,7 +71,7 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
 	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
 	    -- Rehash the root-owned copy in a clean environment before staging bytes.
-	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; /usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
+	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.izzbiedeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; /usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; /usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
 	    set validate_verified_app to "candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z " & expected_bundle_id_q & " ] || [ \"$candidate_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
 	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
 	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
@@ -344,6 +345,18 @@ fn validate_izzbiedesk_installation(
     if !executable_metadata.file_type().is_file()
         || executable_metadata.file_type().is_symlink()
         || executable_metadata.permissions().mode() & 0o111 == 0
+    {
+        return Err(MacServiceInstallResult::InvalidSignature);
+    }
+
+    let service_executable_path = app_path
+        .join("Contents/MacOS")
+        .join(MACOS_SERVICE_EXECUTABLE);
+    let service_executable_metadata = std::fs::symlink_metadata(&service_executable_path)
+        .map_err(|_| MacServiceInstallResult::InvalidSignature)?;
+    if !service_executable_metadata.file_type().is_file()
+        || service_executable_metadata.file_type().is_symlink()
+        || service_executable_metadata.permissions().mode() & 0o111 == 0
     {
         return Err(MacServiceInstallResult::InvalidSignature);
     }
@@ -1181,11 +1194,11 @@ pub fn lock_screen() {
     .ok();
 }
 
-/// Starts the macOS system service IPC listener and the background
-/// silent auto-update thread.
+/// Starts the macOS system service IPC listener and, when enabled for this
+/// product, the background silent auto-update thread.
 pub fn start_os_service() {
     log::info!("Username: {}", crate::username());
-    // Silent auto-update — runs as root via LaunchDaemon, no osascript dialog needed
+    // IzzbieDesk disables this updater; other products may run it as root via LaunchDaemon.
     crate::updater::start_auto_update_macos();
     if let Err(err) = crate::ipc::start("_service") {
         log::error!("Failed to start ipc_service: {}", err);
@@ -1275,6 +1288,7 @@ pub fn quit_gui() {
 }
 
 pub fn update_me() -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let cmd = std::env::current_exe()?;
     // RustDesk.app/Contents/MacOS/RustDesk
     let app_dir = cmd
@@ -1293,6 +1307,7 @@ fn update_me_from_app_dir(app_dir: String) -> ResultType<()> {
 }
 
 fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let app_name = crate::get_app_name();
     validate_install_app_name(&app_name)?;
     let is_installed_daemon = is_installed_daemon(false);
@@ -1406,6 +1421,7 @@ fi
 }
 
 pub fn update_from_dmg(dmg_path: &str) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let update_temp_dir = get_update_temp_dir_string();
     println!("Starting update from DMG: {}", dmg_path);
     let update_result = (|| {
@@ -1428,6 +1444,7 @@ pub fn update_to_verified_dmg(
     expected_sha256: &str,
     expected_size: Option<u64>,
 ) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let verified_dmg = copy_and_verify_dmg_file(file, expected_sha256, expected_size)?;
     update_from_verified_dmg(&verified_dmg)?;
     // Remove the private DMG copy before this process exits.
@@ -1537,11 +1554,12 @@ fn verify_update_app_identity(installed: &Path, candidate: &Path) -> ResultType<
 /// Performs a silent update from a DMG file without any osascript dialog.
 /// Must be called from a process running as root (e.g. the service binary).
 pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let app_name = crate::get_app_name();
     validate_install_app_name(&app_name)?;
     let app_bundle = format!("/Applications/{}.app", app_name);
     let tmp_dir_output = std::process::Command::new("/usr/bin/mktemp")
-        .args(&["-d", "/tmp/.rustdeskupdate-root-XXXXXX"])
+        .args(&["-d", "/tmp/.izzbiedeskupdate-root-XXXXXX"])
         .output()?;
     let tmp_dir = String::from_utf8(tmp_dir_output.stdout)
         .map_err(|e| anyhow!("[root-update] mktemp output error: {}", e))?
@@ -1654,7 +1672,10 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
     // Ensure the staged release contains the service executable before we
     // proceed. Plist generation itself is done in this already-root process;
     // launching a freshly extracted service binary from /tmp is not required.
-    let new_service = format!("{}/Contents/MacOS/service", src_app);
+    let new_service = format!(
+        "{}/Contents/MacOS/{}",
+        src_app, MACOS_SERVICE_EXECUTABLE
+    );
     if !std::path::Path::new(&new_service).is_file() {
         bail!("[root-update] staged service binary is missing: {}", new_service);
     }
@@ -1968,7 +1989,7 @@ stop_daemon() {{
     return 1
 }}
 write_new_plists() {{
-    /Applications/{app_name}.app/Contents/MacOS/service --write-plists \
+    /Applications/{app_name}.app/Contents/MacOS/{service_executable} --write-plists \
         >"{tmp_dir}/write-plists.log" 2>&1 &
     write_pid=$!
     for _ in $(/usr/bin/seq 1 60); do
@@ -2020,7 +2041,7 @@ rollback_transaction() {{
     restore_old_bundle || restore_failed=1
     cp "{daemon_plist_bak}" "{daemon_plist}" || restore_failed=1
     cp "{agent_plist_bak}" "{agent_plist}" || restore_failed=1
-    touch /var/root/.rustdeskupdate_failed || restore_failed=1
+    touch /var/root/.izzbiedeskupdate_failed || restore_failed=1
     if ! launchctl load -w "{daemon_plist}" 2>/dev/null && \
        ! launchctl bootstrap system "{daemon_plist}" 2>/dev/null; then
         restore_failed=1
@@ -2082,7 +2103,7 @@ fi
 # Validate staged bundle before atomic swap
 if [ ! -d "$staged_bundle/Contents/MacOS" ] || \
    [ ! -f "$staged_bundle/Contents/MacOS/{app_name}" ] || \
-   [ ! -f "$staged_bundle/Contents/MacOS/service" ] || \
+   [ ! -f "$staged_bundle/Contents/MacOS/{service_executable}" ] || \
    [ ! -f "$staged_bundle/Contents/Info.plist" ]; then
     echo "[root-update] staged bundle validation failed, aborting" >> {tmp_dir}/rustdesk_root_update.log
     rm -rf "$staged_bundle"
@@ -2113,8 +2134,8 @@ if ! chown root:wheel {app_bundle} || \
    ! chmod 755 {app_bundle}/Contents || \
    ! chown root:wheel {app_bundle}/Contents/MacOS || \
    ! chmod 755 {app_bundle}/Contents/MacOS || \
-   ! chown root:wheel {app_bundle}/Contents/MacOS/service || \
-   ! chmod 755 {app_bundle}/Contents/MacOS/service || \
+   ! chown root:wheel {app_bundle}/Contents/MacOS/{service_executable} || \
+   ! chmod 755 {app_bundle}/Contents/MacOS/{service_executable} || \
    ! chown root:wheel {app_bundle}/Contents/MacOS/{app_name} || \
    ! chmod 755 {app_bundle}/Contents/MacOS/{app_name}; then
     echo "[root-update] hardening failed, restoring backup" >> {tmp_dir}/rustdesk_root_update.log
@@ -2173,6 +2194,7 @@ rm -rf {tmp_dir}
         tmp_dir = tmp_dir,
         daemon_label = daemon_label,
         agent_label = agent_label,
+        service_executable = MACOS_SERVICE_EXECUTABLE,
         daemon_plist_bak = daemon_plist_bak,
         agent_plist_bak = agent_plist_bak,
     );

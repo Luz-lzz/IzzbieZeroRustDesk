@@ -1354,14 +1354,16 @@ impl RendezvousMediator {
     }
 }
 
-fn get_direct_port() -> i32 {
-    let mut port = Config::get_option("direct-access-port")
-        .parse::<i32>()
-        .unwrap_or(0);
+fn direct_port_from_option(value: &str) -> i32 {
+    let mut port = value.parse::<i32>().unwrap_or(0);
     if port <= 0 {
         port = RENDEZVOUS_PORT + 2;
     }
     port
+}
+
+fn get_direct_port() -> i32 {
+    direct_port_from_option(&Config::get_option("direct-access-port"))
 }
 
 async fn direct_server(server: ServerPtr) {
@@ -1744,12 +1746,19 @@ impl Drop for CheckIfResendPk {
 #[cfg(test)]
 mod tests {
     use super::{
-        connection_meta, mpsc, tokio, wait_for_retry, AnswererSlot, Duration, IceRoute,
-        IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator, RendezvousMessage,
-        CONNECT_TIMEOUT, MANUAL_RESTARTED, MANUAL_RESTART_NOTIFY, MAX_WEBRTC_ANSWERERS,
-        SHOULD_EXIT, TCP_PUNCHES, UDP_PUNCHES,
+        connection_meta, direct_port_from_option, mpsc, tokio, wait_for_retry, AnswererSlot,
+        Duration, IceRoute, IntoTargetAddr, Ordering, PunchHoleSent, RendezvousMediator,
+        RendezvousMessage, CONNECT_TIMEOUT, MANUAL_RESTARTED, MANUAL_RESTART_NOTIFY,
+        MAX_WEBRTC_ANSWERERS, RENDEZVOUS_PORT, SHOULD_EXIT, TCP_PUNCHES, UDP_PUNCHES,
     };
     use hbb_common::protobuf::Message as _;
+
+    #[test]
+    fn custom_direct_port_does_not_change_the_global_fallback() {
+        assert_eq!(direct_port_from_option("31118"), 31118);
+        assert_eq!(direct_port_from_option(""), RENDEZVOUS_PORT + 2);
+        assert_eq!(direct_port_from_option("0"), RENDEZVOUS_PORT + 2);
+    }
 
     #[tokio::test]
     async fn manual_restart_interrupts_retry_wait() {

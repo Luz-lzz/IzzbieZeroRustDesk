@@ -83,6 +83,7 @@ pub fn verified_update_artifact_for_release_page_url(
     release_page_url: &str,
     query: UpdateArtifactQuery<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    crate::common::ensure_self_update_enabled()?;
     let artifact = verified_update_artifact_from_release_page_url(release_page_url, &query)?;
     *VERIFIED_UPDATE_ARTIFACT.lock().unwrap() = Some(artifact.clone());
     Ok(artifact)
@@ -91,6 +92,7 @@ pub fn verified_update_artifact_for_release_page_url(
 pub fn verified_update_artifact_for_download_url(
     download_url: &str,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    crate::common::ensure_self_update_enabled()?;
     VERIFIED_UPDATE_ARTIFACT
         .lock()
         .unwrap()
@@ -104,6 +106,7 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     update_url: &str,
     query: &UpdateArtifactQuery<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    crate::common::ensure_self_update_enabled()?;
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
     let expected_artifact_url_prefix =

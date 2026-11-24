@@ -24,7 +24,7 @@ if [[ -d "$frameworks_path" ]]; then
   done < <(find "$frameworks_path" -depth -type d -name '*.framework' -print0)
 fi
 
-service_path="$app_path/Contents/MacOS/service"
+service_path="$app_path/Contents/MacOS/IzzbieDeskService"
 if [[ -f "$service_path" ]]; then
   codesign "${sign_args[@]}" "$service_path"
 fi

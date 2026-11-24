@@ -3488,6 +3488,7 @@ fn get_directory_size_kb(path: &str) -> u64 {
 }
 
 pub fn update_me(debug: bool) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let app_name = crate::get_app_name();
     let src_exe = std::env::current_exe()?.to_string_lossy().to_string();
     let (subkey, path, _, exe) = get_install_info();
@@ -3970,6 +3971,7 @@ pub fn handle_custom_client_staging_dir_before_update(
 //    `1` and `3` must be done in custom actions.
 //    We need also to handle the command line parsing to find the tray processes.
 pub fn update_me_msi(msi: &str, expected_sha256: &str, quiet: bool) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     verified_update::install_verified_msi(msi, expected_sha256, quiet)
 }
 

@@ -1215,7 +1215,9 @@ def build_flutter_dmg(version, features):
         'FLUTTER_XCODE_ARCHS="arm64 x86_64" FLUTTER_XCODE_ONLY_ACTIVE_ARCH=NO '
         'FLUTTER_XCODE_CODE_SIGNING_ALLOWED=NO '
         'flutter build macos --release')
-    system2(f'cp -rf ../{universal_stage}/service ./build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/')
+    system2(
+        f'cp -f ../{universal_stage}/service '
+        './build/macos/Build/Products/Release/IzzbieDesk.app/Contents/MacOS/IzzbieDeskService')
     verify_universal2_macho_architectures(app_path)
     normalize_macos_deployment_targets(app_path)
     verify_universal2_macho_architectures(app_path)

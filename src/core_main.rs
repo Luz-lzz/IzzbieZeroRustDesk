@@ -241,6 +241,17 @@ pub fn core_main() -> Option<CoreMainAction> {
                 }
                 return None;
             } else if args[0] == "--update" {
+                if let Err(err) = crate::common::ensure_self_update_enabled() {
+                    log::info!("Skipping built-in updater command: {}", err);
+                    Toast::new(Toast::POWERSHELL_APP_ID)
+                        .title(&config::APP_NAME.read().unwrap())
+                        .text1(&translate(err.to_string()))
+                        .sound(Some(Sound::Default))
+                        .duration(Duration::Short)
+                        .show()
+                        .ok();
+                    return Some(CoreMainAction::ExitFailure(err));
+                }
                 // The elevated updater cannot delete its running verified copy.
                 if let Err(err) = platform::schedule_current_verified_update_file_cleanup() {
                     log::warn!("Failed to schedule verified update file cleanup: {}", err);
@@ -762,6 +773,7 @@ fn import_config(path: &str) {
 const REMOTE_ACCESS_EXIT_INVALID_ARGS: i32 = 2;
 const REMOTE_ACCESS_EXIT_UNSUPPORTED: i32 = 3;
 const REMOTE_ACCESS_EXIT_CONFIG_FAILED: i32 = 21;
+const DEFAULT_REMOTE_ACCESS_PORT: u16 = 31118;
 
 fn remote_access_result_json(
     result: &str,
@@ -1090,9 +1102,27 @@ fn remote_access_service_running() -> bool {
     }
 }
 
+fn remote_access_port_from_option(value: &str, enabled: bool) -> u16 {
+    value
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port > 0)
+        .unwrap_or_else(|| {
+            if enabled {
+                (config::RENDEZVOUS_PORT + 2) as u16
+            } else {
+                DEFAULT_REMOTE_ACCESS_PORT
+            }
+        })
+}
+
 fn remote_access_status_json() -> String {
     let installed = remote_access_service_installed();
     let enabled = config::Config::get_option("direct-server") == "Y";
+    let port = remote_access_port_from_option(
+        &config::Config::get_option("direct-access-port"),
+        enabled,
+    );
     let permissions = remote_access_permissions_json();
     serde_json::json!({
         "result": "success",
@@ -1100,13 +1130,30 @@ fn remote_access_status_json() -> String {
         "installed": installed,
         "enabled": enabled,
         "service": remote_access_service_running(),
-        "port": config::Config::get_option("direct-access-port")
-            .parse::<u16>().ok().filter(|port| *port > 0).unwrap_or(21118),
+        "port": port,
         "permission": if permissions.values().any(|value| value == false) { "missing" } else { "available" },
         "permissions": permissions,
         "error": serde_json::Value::Null,
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod remote_access_tests {
+    use super::{remote_access_port_from_option, DEFAULT_REMOTE_ACCESS_PORT};
+
+    #[test]
+    fn status_port_matches_configured_and_runtime_fallbacks() {
+        assert_eq!(remote_access_port_from_option("31118", true), 31118);
+        assert_eq!(
+            remote_access_port_from_option("", true),
+            (hbb_common::config::RENDEZVOUS_PORT + 2) as u16
+        );
+        assert_eq!(
+            remote_access_port_from_option("", false),
+            DEFAULT_REMOTE_ACCESS_PORT
+        );
+    }
 }
 
 fn remote_access_permissions_json() -> serde_json::Map<String, serde_json::Value> {

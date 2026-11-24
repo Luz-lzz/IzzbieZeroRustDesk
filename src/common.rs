@@ -134,6 +134,37 @@ pub fn global_init() -> bool {
 }
 
 pub const PRODUCT_NAME: &str = "IzzbieDesk";
+pub const SELF_UPDATE_DISABLED_ERROR: &str =
+    "IzzbieDesk self-update is disabled; update IzzbieDesk through IzzbieUI";
+
+/// Whether this product may use RustDesk's built-in updater on the current platform.
+/// IzzbieDesk delegates updates on every platform to IzzbieUI; other products
+/// retain the shared updater behavior.
+pub fn self_update_enabled() -> bool {
+    self_update_enabled_for_product(&get_app_name())
+}
+
+fn self_update_enabled_for_product(app_name: &str) -> bool {
+    !app_name.eq_ignore_ascii_case(PRODUCT_NAME)
+}
+
+pub(crate) fn run_if_self_update_enabled<T>(
+    enabled: bool,
+    operation: impl FnOnce() -> T,
+) -> ResultType<T> {
+    if !enabled {
+        bail!(SELF_UPDATE_DISABLED_ERROR);
+    }
+    Ok(operation())
+}
+
+pub(crate) fn ensure_self_update_enabled() -> ResultType<()> {
+    ensure_self_update_enabled_for(&get_app_name())
+}
+
+fn ensure_self_update_enabled_for(app_name: &str) -> ResultType<()> {
+    run_if_self_update_enabled(self_update_enabled_for_product(app_name), || ())
+}
 
 pub fn apply_product_identity() {
     if let Ok(mut app_name) = config::APP_NAME.write() {
@@ -141,68 +172,10 @@ pub fn apply_product_identity() {
     }
     #[cfg(target_os = "macos")]
     {
-        migrate_legacy_product_config();
         if is_direct_only_product() {
             Config::set_option("stop-service".to_owned(), String::new());
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn migrate_legacy_product_config() {
-    let current_file = Config::file();
-    let current_config2_file = config::Config2::file();
-    let Some(current_dir) = current_file.parent() else {
-        return;
-    };
-    let Some(preferences_dir) = current_dir.parent() else {
-        return;
-    };
-    let legacy_dir = preferences_dir.join(format!(
-        "{}.RustDesk",
-        config::ORG.read().unwrap().as_str()
-    ));
-    if !legacy_dir.is_dir() {
-        return;
-    }
-
-    let migrated_main_config = !current_file.exists() && legacy_dir.join("RustDesk.toml").is_file();
-    let migrated_options_config =
-        !current_config2_file.exists() && legacy_dir.join("RustDesk2.toml").is_file();
-    if let Err(error) = copy_legacy_config_tree(&legacy_dir, current_dir) {
-        log::warn!("Failed to migrate an existing IzzbieDesk configuration: {error}");
-        return;
-    }
-    if migrated_main_config || migrated_options_config {
-        Config::set_option("direct-server".to_owned(), String::new());
-        Config::set_option("direct-access-port".to_owned(), String::new());
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn copy_legacy_config_tree(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(destination)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
-        }
-
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let migrated_name = name
-            .strip_prefix("RustDesk")
-            .map(|suffix| format!("IzzbieDesk{suffix}"))
-            .unwrap_or_else(|| name.into_owned());
-        let target = destination.join(migrated_name);
-        if file_type.is_dir() {
-            copy_legacy_config_tree(&entry.path(), &target)?;
-        } else if file_type.is_file() && !target.exists() {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 pub fn global_clean() {}
@@ -1138,12 +1111,16 @@ pub fn is_modifier(evt: &KeyEvent) -> bool {
 }
 
 pub fn check_software_update() {
-    if is_custom_client() {
-        return;
-    }
-    let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
-    if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
-        std::thread::spawn(move || allow_err!(do_check_software_update()));
+    if let Err(error) = run_if_self_update_enabled(self_update_enabled(), || {
+        if is_custom_client() {
+            return;
+        }
+        let opt = LocalConfig::get_option(keys::OPTION_ENABLE_CHECK_UPDATE);
+        if config::option2bool(keys::OPTION_ENABLE_CHECK_UPDATE, &opt) {
+            std::thread::spawn(move || allow_err!(do_check_software_update()));
+        }
+    }) {
+        log::info!("Skipping built-in updater startup check: {}", error);
     }
 }
 
@@ -1257,6 +1234,10 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
 // Because the url is always `https://api.rustdesk.com/version/latest`.
 #[tokio::main(flavor = "current_thread")]
 pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
+    run_if_self_update_enabled(self_update_enabled(), || check_software_update_request())?.await
+}
+
+async fn check_software_update_request() -> hbb_common::ResultType<()> {
     let (request, url) =
         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
     let proxy_conf = Config::get_socks();
@@ -3204,6 +3185,41 @@ mod tests {
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
     use std::collections::HashSet;
+
+    #[test]
+    fn self_update_capability_is_disabled_for_izzbiedesk_on_all_platforms() {
+        assert!(!self_update_enabled_for_product(PRODUCT_NAME));
+        assert!(!self_update_enabled_for_product(
+            PRODUCT_NAME.to_ascii_lowercase().as_str()
+        ));
+        assert!(self_update_enabled_for_product("RustDesk"));
+    }
+
+    #[test]
+    fn disabled_self_update_returns_an_explicit_error() {
+        let error = ensure_self_update_enabled_for(PRODUCT_NAME).unwrap_err();
+        assert_eq!(error.to_string(), SELF_UPDATE_DISABLED_ERROR);
+    }
+
+    #[test]
+    fn disabled_startup_check_does_not_schedule_a_thread() {
+        let scheduled = std::cell::Cell::new(false);
+        let result = run_if_self_update_enabled(false, || scheduled.set(true));
+
+        assert!(result.is_err());
+        assert!(!scheduled.get());
+    }
+
+    #[test]
+    fn disabled_update_check_does_not_create_a_network_request() {
+        let request_created = std::cell::Cell::new(false);
+        let result = run_if_self_update_enabled(false, || {
+            request_created.set(true);
+        });
+
+        assert!(result.is_err());
+        assert!(!request_created.get());
+    }
 
     #[test]
     fn parses_stable_rustdesk_release_url() {

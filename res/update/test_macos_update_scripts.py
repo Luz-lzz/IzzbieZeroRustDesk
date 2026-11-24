@@ -14,6 +14,13 @@ MACOS_SOURCE = (REPOSITORY_ROOT / "src/platform/macos.rs").read_text(
 DAEMON_SCRIPT = (
     REPOSITORY_ROOT / "src/platform/privileges_scripts/update.scpt"
 ).read_text(encoding="utf-8")
+DAEMON_PLIST = (
+    REPOSITORY_ROOT / "src/platform/privileges_scripts/daemon.plist"
+).read_text(encoding="utf-8")
+BUILD_SCRIPT = (REPOSITORY_ROOT / "build.py").read_text(encoding="utf-8")
+SIGN_SCRIPT = (
+    REPOSITORY_ROOT / ".github/scripts/sign-macos-app.sh"
+).read_text(encoding="utf-8")
 MANUAL_SCRIPT = MACOS_SOURCE.split(
     'const PRIVILEGED_UPDATE_BODY: &str = r#"', 1
 )[1].split('"#;', 1)[0]
@@ -28,6 +35,16 @@ def write_bundle_id(app, bundle_id):
 
 
 class MacosUpdateScriptTests(unittest.TestCase):
+    def test_bundle_uses_product_named_service_executable(self):
+        service_path = "Contents/MacOS/IzzbieDeskService"
+        self.assertIn(service_path, BUILD_SCRIPT)
+        self.assertIn(service_path, SIGN_SCRIPT)
+        self.assertIn(f"/Applications/IzzbieDesk.app/{service_path}", DAEMON_PLIST)
+        self.assertIn(service_path, DAEMON_SCRIPT)
+        self.assertIn('const MACOS_SERVICE_EXECUTABLE: &str = "IzzbieDeskService";', MACOS_SOURCE)
+        self.assertNotIn("Contents/MacOS/service", DAEMON_PLIST)
+        self.assertNotIn("Contents/MacOS/service", DAEMON_SCRIPT)
+
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS AppleScript")
     def test_daemon_update_rejects_stale_ipc_sockets(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as directory:

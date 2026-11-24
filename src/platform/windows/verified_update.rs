@@ -19,6 +19,7 @@ const VERIFIED_UPDATE_COPY_FAILURE_EXIT_CODE: u32 = 0x5253_0009;
 const VERIFIED_EXE_LAUNCH_FAILURE_EXIT_CODE: u32 = 0x5253_000C;
 
 pub fn update_to_verified(file: &str, expected_sha256: &str, expected_size: u64) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let extension = file::update_file_extension(file).unwrap_or_default();
     if extension != "exe" && extension != "msi" {
         bail!("Unsupported update file format: {}", file);
@@ -138,6 +139,7 @@ pub(super) fn install_verified_msi(
     expected_sha256: &str,
     quiet: bool,
 ) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     let update = ProtectedInstallFile::copy_verified(Path::new(msi), expected_sha256)?;
     run_cmds(
         InstallCommands {

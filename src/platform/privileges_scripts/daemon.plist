@@ -14,7 +14,7 @@
         <integer>1</integer>
         <key>ProgramArguments</key>
         <array>
-        <string>/Applications/IzzbieDesk.app/Contents/MacOS/service</string>
+        <string>/Applications/IzzbieDesk.app/Contents/MacOS/IzzbieDeskService</string>
         </array>
         <key>RunAtLoad</key>
         <true/>

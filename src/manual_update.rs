@@ -136,6 +136,7 @@ fn update_verified_dmg(
 }
 
 pub(crate) fn execute_macos_update(args: &[String]) -> ResultType<()> {
+    crate::common::ensure_self_update_enabled()?;
     match parse_macos_update_args(args)? {
         MacosUpdateArguments::CurrentApp => update_current_app(),
         MacosUpdateArguments::LegacyDmg(dmg_path) => update_legacy_dmg(dmg_path),

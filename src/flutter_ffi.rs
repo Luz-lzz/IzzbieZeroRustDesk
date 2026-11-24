@@ -2909,6 +2909,14 @@ pub fn main_set_common(_key: String, _value: String) {
         if _key == "download-new-version" {
             let download_url = _value.clone();
             let event_key = "download-new-version".to_owned();
+            if let Err(error) = crate::common::ensure_self_update_enabled() {
+                let data = HashMap::from([("name", event_key), ("error", error.to_string())]);
+                let _res = flutter::push_global_event(
+                    flutter::APP_TYPE_MAIN,
+                    serde_json::ser::to_string(&data).unwrap_or_default(),
+                );
+                return;
+            }
             let data =
                 match crate::updater::verified_update_artifact_for_download_url(&download_url) {
                     Ok(artifact) => {
@@ -2946,6 +2954,10 @@ pub fn main_set_common(_key: String, _value: String) {
                 serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
             );
         } else if _key == "update-me" {
+            if let Err(error) = crate::common::ensure_self_update_enabled() {
+                push_update_me_error(error.to_string());
+                return;
+            }
             let artifact = match crate::updater::verified_update_artifact_for_download_url(&_value)
             {
                 Ok(artifact) => artifact,
