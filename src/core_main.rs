@@ -536,15 +536,11 @@ pub fn core_main() -> Option<CoreMainAction> {
                 println!("Settings are disabled!");
                 return None;
             }
-            if crate::platform::is_installed() && is_root() {
-                if args.len() == 2 {
-                    let options = crate::ipc::get_options();
-                    println!("{}", options.get(&args[1]).unwrap_or(&"".to_owned()));
-                } else if args.len() == 3 {
-                    crate::ipc::set_option(&args[1], &args[2]);
-                }
-            } else {
-                println!("Installation and administrative privileges required!");
+            if args.len() == 2 {
+                let options = crate::ipc::get_options();
+                println!("{}", options.get(&args[1]).unwrap_or(&"".to_owned()));
+            } else if args.len() == 3 {
+                crate::ipc::set_option(&args[1], &args[2]);
             }
             return None;
         } else if args[0] == "--assign" {
@@ -773,7 +769,21 @@ fn import_config(path: &str) {
 const REMOTE_ACCESS_EXIT_INVALID_ARGS: i32 = 2;
 const REMOTE_ACCESS_EXIT_UNSUPPORTED: i32 = 3;
 const REMOTE_ACCESS_EXIT_CONFIG_FAILED: i32 = 21;
+const REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING: i32 = 22;
 const DEFAULT_REMOTE_ACCESS_PORT: u16 = 31118;
+const REMOTE_ACCESS_PERMISSION_OPTIONS: [&str; 11] = [
+    keys::OPTION_ENABLE_KEYBOARD,
+    keys::OPTION_ENABLE_CLIPBOARD,
+    keys::OPTION_ENABLE_FILE_TRANSFER,
+    keys::OPTION_ENABLE_AUDIO,
+    keys::OPTION_ENABLE_CAMERA,
+    keys::OPTION_ENABLE_TERMINAL,
+    keys::OPTION_ENABLE_TUNNEL,
+    keys::OPTION_ENABLE_REMOTE_RESTART,
+    keys::OPTION_ENABLE_RECORD_SESSION,
+    keys::OPTION_ENABLE_PRIVACY_MODE,
+    keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION,
+];
 
 fn remote_access_result_json(
     result: &str,
@@ -859,7 +869,7 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
             remote_access_result_json(
                 "invalid-arguments",
                 REMOTE_ACCESS_EXIT_INVALID_ARGS,
-                Some("expected enable <port> --password-stdin, disable, or status"),
+                Some("expected enable <port> --password-stdin, disable, status, permissions, or set-permission <option> <Y|N>"),
             )
         );
         std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
@@ -990,6 +1000,79 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
             );
             std::process::exit(0);
         }
+        "permissions" => {
+            if args.len() != 2 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected permissions"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            println!(
+                "{}",
+                remote_access_option_permissions_json(&config::Config::get_options())
+            );
+            std::process::exit(0);
+        }
+        "set-permission" => {
+            if args.len() != 4 || !REMOTE_ACCESS_PERMISSION_OPTIONS.contains(&args[2].as_str()) {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected set-permission <option> <Y|N>"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            let enabled = match args[3].as_str() {
+                "Y" => true,
+                "N" => false,
+                _ => {
+                    println!(
+                        "{}",
+                        remote_access_result_json(
+                            "invalid-arguments",
+                            REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                            Some("permission value must be Y or N"),
+                        )
+                    );
+                    std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+                }
+            };
+            if !remote_access_service_running() {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "service-not-running",
+                        REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING,
+                        Some("IzzbieDesk server is not running"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING);
+            }
+            let mut options = crate::ipc::get_options();
+            update_remote_access_permission_options(&mut options, &args[2], enabled);
+            if let Err(error) = crate::ipc::set_options_with_ack(options.clone()) {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "permission-update-failed",
+                        REMOTE_ACCESS_EXIT_CONFIG_FAILED,
+                        Some(&error.to_string()),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+            }
+            config::Config::set_options(options.clone());
+            println!("{}", remote_access_option_permissions_json(&options));
+            std::process::exit(0);
+        }
         "status" => {
             if args.len() != 2 {
                 println!(
@@ -1068,10 +1151,7 @@ fn sync_remote_access_config(
     enabled: bool,
 ) -> Result<(), String> {
     if !remote_access_service_running() {
-        if enabled {
-            return Err("IzzbieDesk server is not running".to_owned());
-        }
-        return persist_remote_access_config(port, password, enabled);
+        return Err("IzzbieDesk server is not running".to_owned());
     }
     if enabled {
         let password = password.ok_or_else(|| "fixed password is required".to_owned())?;
@@ -1081,10 +1161,11 @@ fn sync_remote_access_config(
 
     let mut options = crate::ipc::get_options();
     if enabled {
+        options.insert("approve-mode".to_owned(), "password-click".to_owned());
         options.insert("direct-access-port".to_owned(), port.to_string());
         options.insert("direct-server".to_owned(), "Y".to_owned());
     } else {
-        options.remove("direct-server");
+        options.insert("approve-mode".to_owned(), "click".to_owned());
     }
     crate::ipc::set_options_with_ack(options.clone()).map_err(|error| error.to_string())?;
     config::Config::set_options(options);
@@ -1138,9 +1219,85 @@ fn remote_access_status_json() -> String {
     .to_string()
 }
 
+fn remote_access_option_permissions_json(
+    options: &std::collections::HashMap<String, String>,
+) -> String {
+    let access_mode = match options.get(keys::OPTION_ACCESS_MODE).map(String::as_str) {
+        Some("full") => "full",
+        Some("view") => "view",
+        _ => "custom",
+    };
+    let permissions = REMOTE_ACCESS_PERMISSION_OPTIONS
+        .iter()
+        .map(|key| {
+            let enabled = match access_mode {
+                "full" => true,
+                "view" => false,
+                _ => config::option2bool(
+                    key,
+                    options.get(*key).map(String::as_str).unwrap_or_default(),
+                ),
+            };
+            ((*key).to_owned(), serde_json::json!(enabled))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    serde_json::json!({
+        "result": "success",
+        "code": 0,
+        "accessMode": access_mode,
+        "permissions": permissions,
+        "error": serde_json::Value::Null,
+    })
+    .to_string()
+}
+
+fn materialize_remote_access_permissions(
+    options: &mut std::collections::HashMap<String, String>,
+) {
+    let access_mode = match options.get(keys::OPTION_ACCESS_MODE).map(String::as_str) {
+        Some("full") => Some(true),
+        Some("view") => Some(false),
+        _ => None,
+    };
+    if let Some(enabled) = access_mode {
+        for key in REMOTE_ACCESS_PERMISSION_OPTIONS {
+            options.insert(
+                key.to_owned(),
+                (if enabled { "Y" } else { "N" }).to_owned(),
+            );
+        }
+    }
+}
+
+fn update_remote_access_permission_options(
+    options: &mut std::collections::HashMap<String, String>,
+    option: &str,
+    enabled: bool,
+) {
+    materialize_remote_access_permissions(options);
+    options.insert(
+        option.to_owned(),
+        (if enabled { "Y" } else { "N" }).to_owned(),
+    );
+    options.insert(keys::OPTION_ACCESS_MODE.to_owned(), "custom".to_owned());
+}
+
 #[cfg(test)]
 mod remote_access_tests {
-    use super::{remote_access_port_from_option, DEFAULT_REMOTE_ACCESS_PORT};
+    use super::{
+        materialize_remote_access_permissions, remote_access_option_permissions_json,
+        remote_access_port_from_option, update_remote_access_permission_options,
+        DEFAULT_REMOTE_ACCESS_PORT, REMOTE_ACCESS_PERMISSION_OPTIONS,
+    };
+    use base::config::keys;
+
+    fn permission_payload(options: &[(&str, &str)]) -> serde_json::Value {
+        let options: std::collections::HashMap<String, String> = options
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        serde_json::from_str(&remote_access_option_permissions_json(&options)).unwrap()
+    }
 
     #[test]
     fn status_port_matches_configured_and_runtime_fallbacks() {
@@ -1153,6 +1310,108 @@ mod remote_access_tests {
             remote_access_port_from_option("", false),
             DEFAULT_REMOTE_ACCESS_PORT
         );
+    }
+
+    #[test]
+    fn permission_status_defaults_match_settings_semantics() {
+        let payload = permission_payload(&[]);
+        let permissions = payload["permissions"].as_object().unwrap();
+
+        assert_eq!(payload["result"].as_str(), Some("success"));
+        assert_eq!(payload["code"].as_i64(), Some(0));
+        assert_eq!(payload["accessMode"].as_str(), Some("custom"));
+        assert!(payload["error"].is_null());
+        assert_eq!(permissions.len(), REMOTE_ACCESS_PERMISSION_OPTIONS.len());
+
+        for key in REMOTE_ACCESS_PERMISSION_OPTIONS {
+            let expected = key != keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION;
+            assert_eq!(
+                permissions
+                    .get(key)
+                    .and_then(serde_json::Value::as_bool),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn permission_status_applies_access_mode_override() {
+        for (access_mode, enabled) in [("full", true), ("view", false)] {
+            let payload = permission_payload(&[(keys::OPTION_ACCESS_MODE, access_mode)]);
+            let permissions = payload["permissions"].as_object().unwrap();
+
+            assert_eq!(payload["accessMode"].as_str(), Some(access_mode));
+            for key in REMOTE_ACCESS_PERMISSION_OPTIONS {
+                assert_eq!(
+                    permissions
+                        .get(key)
+                        .and_then(serde_json::Value::as_bool),
+                    Some(enabled)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn permission_status_applies_explicit_custom_values() {
+        let payload = permission_payload(&[
+            (keys::OPTION_ACCESS_MODE, "custom"),
+            (keys::OPTION_ENABLE_KEYBOARD, "N"),
+            (keys::OPTION_ENABLE_CLIPBOARD, "Y"),
+            (keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION, "Y"),
+        ]);
+        let permissions = payload["permissions"].as_object().unwrap();
+
+        assert_eq!(payload["accessMode"].as_str(), Some("custom"));
+        assert_eq!(permissions[keys::OPTION_ENABLE_KEYBOARD], false);
+        assert_eq!(permissions[keys::OPTION_ENABLE_CLIPBOARD], true);
+        assert_eq!(
+            permissions[keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION],
+            true
+        );
+    }
+
+    #[test]
+    fn permission_materialization_preserves_full_and_view_effective_values() {
+        for (access_mode, expected) in [("full", "Y"), ("view", "N")] {
+            let mut options = std::collections::HashMap::from([
+                (keys::OPTION_ACCESS_MODE.to_owned(), access_mode.to_owned()),
+                (keys::OPTION_ENABLE_KEYBOARD.to_owned(), "N".to_owned()),
+            ]);
+
+            materialize_remote_access_permissions(&mut options);
+
+            for key in REMOTE_ACCESS_PERMISSION_OPTIONS {
+                assert_eq!(options.get(key).map(String::as_str), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn permission_update_preserves_other_effective_values_and_sets_custom_mode() {
+        let mut options = std::collections::HashMap::from([
+            (keys::OPTION_ACCESS_MODE.to_owned(), "full".to_owned()),
+            (keys::OPTION_ENABLE_KEYBOARD.to_owned(), "N".to_owned()),
+        ]);
+
+        update_remote_access_permission_options(
+            &mut options,
+            keys::OPTION_ENABLE_CLIPBOARD,
+            false,
+        );
+
+        assert_eq!(
+            options.get(keys::OPTION_ACCESS_MODE).map(String::as_str),
+            Some("custom")
+        );
+        for key in REMOTE_ACCESS_PERMISSION_OPTIONS {
+            let expected = if key == keys::OPTION_ENABLE_CLIPBOARD {
+                "N"
+            } else {
+                "Y"
+            };
+            assert_eq!(options.get(key).map(String::as_str), Some(expected));
+        }
     }
 }
 

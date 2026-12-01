@@ -26,11 +26,11 @@
         <true />
         <key>ProgramArguments</key>
         <array>
-            <string>/Applications/IzzbieDesk.app/Contents/MacOS/IzzbieDesk</string>
+            <string>/Applications/IzzbieZero.app/Contents/SharedSupport/IzzbieDesk.app/Contents/MacOS/IzzbieDesk</string>
             <string>--server</string>
         </array>
         <key>WorkingDirectory</key>
-        <string>/Applications/IzzbieDesk.app/Contents/MacOS/</string>
+        <string>/Applications/IzzbieZero.app/Contents/SharedSupport/IzzbieDesk.app/Contents/MacOS/</string>
         <key>ProcessType</key>
         <string>Interactive</string>
     </dict>

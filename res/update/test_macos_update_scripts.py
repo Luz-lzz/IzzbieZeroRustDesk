@@ -14,8 +14,14 @@ MACOS_SOURCE = (REPOSITORY_ROOT / "src/platform/macos.rs").read_text(
 DAEMON_SCRIPT = (
     REPOSITORY_ROOT / "src/platform/privileges_scripts/update.scpt"
 ).read_text(encoding="utf-8")
+INSTALL_SCRIPT = (
+    REPOSITORY_ROOT / "src/platform/privileges_scripts/install.scpt"
+).read_text(encoding="utf-8")
 DAEMON_PLIST = (
     REPOSITORY_ROOT / "src/platform/privileges_scripts/daemon.plist"
+).read_text(encoding="utf-8")
+AGENT_PLIST = (
+    REPOSITORY_ROOT / "src/platform/privileges_scripts/agent.plist"
 ).read_text(encoding="utf-8")
 BUILD_SCRIPT = (REPOSITORY_ROOT / "build.py").read_text(encoding="utf-8")
 SIGN_SCRIPT = (
@@ -35,13 +41,32 @@ def write_bundle_id(app, bundle_id):
 
 
 class MacosUpdateScriptTests(unittest.TestCase):
-    def test_bundle_uses_product_named_service_executable(self):
-        service_path = "Contents/MacOS/IzzbieDeskService"
-        self.assertIn(service_path, BUILD_SCRIPT)
-        self.assertIn(service_path, SIGN_SCRIPT)
-        self.assertIn(f"/Applications/IzzbieDesk.app/{service_path}", DAEMON_PLIST)
-        self.assertIn(service_path, DAEMON_SCRIPT)
+    def test_bundle_uses_embedded_product_named_service_executable(self):
+        relative_service_path = "Contents/MacOS/IzzbieDeskService"
+        embedded_macos_path = (
+            "/Applications/IzzbieZero.app/Contents/SharedSupport/"
+            "IzzbieDesk.app/Contents/MacOS/"
+        )
+        daemon_plist = plistlib.loads(DAEMON_PLIST.encode())
+        agent_plist = plistlib.loads(AGENT_PLIST.encode())
+
+        self.assertIn(relative_service_path, BUILD_SCRIPT)
+        self.assertIn(relative_service_path, SIGN_SCRIPT)
+        self.assertIn(relative_service_path, DAEMON_SCRIPT)
         self.assertIn('const MACOS_SERVICE_EXECUTABLE: &str = "IzzbieDeskService";', MACOS_SOURCE)
+        self.assertEqual(
+            daemon_plist["ProgramArguments"],
+            [embedded_macos_path + "IzzbieDeskService"],
+        )
+        self.assertEqual(daemon_plist["WorkingDirectory"], embedded_macos_path)
+        self.assertEqual(
+            agent_plist["ProgramArguments"],
+            [embedded_macos_path + "IzzbieDesk", "--server"],
+        )
+        self.assertEqual(agent_plist["WorkingDirectory"], embedded_macos_path)
+        self.assertNotIn("/Applications/IzzbieDesk.app", INSTALL_SCRIPT)
+        self.assertNotIn("/usr/bin/ditto", INSTALL_SCRIPT)
+        self.assertNotIn("/Applications/IzzbieDesk.app", MACOS_SOURCE)
         self.assertNotIn("Contents/MacOS/service", DAEMON_PLIST)
         self.assertNotIn("Contents/MacOS/service", DAEMON_SCRIPT)
 

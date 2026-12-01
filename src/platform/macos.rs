@@ -54,6 +54,9 @@ static PRIVILEGES_SCRIPTS_DIR: Dir =
     include_dir!("$CARGO_MANIFEST_DIR/src/platform/privileges_scripts");
 static mut LATEST_SEED: i32 = 0;
 const UPDATE_CLEANUP_FAILED_AFTER_COMMIT: &str = "UPDATE_CLEANUP_FAILED_AFTER_COMMIT";
+pub(crate) const IZZBIE_ZERO_APP_PATH: &str = "/Applications/IzzbieZero.app";
+pub(crate) const IZZBIE_DESK_APP_PATH: &str =
+    "/Applications/IzzbieZero.app/Contents/SharedSupport/IzzbieDesk.app";
 const MACOS_SERVICE_EXECUTABLE: &str = "IzzbieDeskService";
 // `kill -9` may not work without administrator privileges.
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
@@ -299,10 +302,17 @@ fn current_izzbiedesk_app() -> Result<PathBuf, MacServiceInstallResult> {
     else {
         return Err(MacServiceInstallResult::ApplicationMissing);
     };
-    if app_path.file_name() != Some(std::ffi::OsStr::new("IzzbieDesk.app")) {
+    let expected_path = Path::new(IZZBIE_DESK_APP_PATH);
+    let Ok(app_path) = std::fs::canonicalize(app_path) else {
+        return Err(MacServiceInstallResult::ApplicationMissing);
+    };
+    let Ok(expected_path) = std::fs::canonicalize(expected_path) else {
+        return Err(MacServiceInstallResult::ApplicationMissing);
+    };
+    if app_path != expected_path {
         return Err(MacServiceInstallResult::ApplicationMissing);
     }
-    Ok(app_path.to_path_buf())
+    Ok(app_path)
 }
 
 fn validate_izzbiedesk_installation(
@@ -394,8 +404,6 @@ fn validate_izzbiedesk_installation(
 /// behind one authorization prompt and returns a stable marker. This function
 /// translates that marker into a typed result for CLI and native bridge callers.
 pub fn install_service_sync() -> MacServiceInstallResult {
-    const INSTALLED_APP_PATH: &str = "/Applications/IzzbieDesk.app";
-
     let app_name = crate::get_app_name();
     if validate_install_app_name(&app_name).is_err() {
         log::error!("IzzbieDesk service install rejected an invalid application name");
@@ -413,22 +421,7 @@ pub fn install_service_sync() -> MacServiceInstallResult {
         return result;
     }
 
-    let installed_app = Path::new(INSTALLED_APP_PATH);
-    let installed_app_exists = match std::fs::symlink_metadata(installed_app) {
-        Ok(_) => true,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => {
-            log::error!("Failed to inspect the installed IzzbieDesk application: {}", err);
-            return MacServiceInstallResult::InvalidSignature;
-        }
-    };
-    if installed_app_exists {
-        if let Err(result) = validate_izzbiedesk_installation(installed_app) {
-            log::error!("Installed IzzbieDesk application validation failed: {:?}", result);
-            return MacServiceInstallResult::InvalidSignature;
-        }
-    }
-    if installed_app_exists && is_installed_daemon(false) && services_running() {
+    if is_installed_daemon(false) && services_running() {
         return MacServiceInstallResult::Success;
     }
 
@@ -516,9 +509,9 @@ pub fn install_service_sync() -> MacServiceInstallResult {
         return MacServiceInstallResult::ServiceStartFailed;
     }
 
-    if let Err(result) = validate_izzbiedesk_installation(installed_app) {
+    if let Err(result) = validate_izzbiedesk_installation(&source_app) {
         log::error!(
-            "IzzbieDesk installed application validation failed after installation: {:?}",
+            "IzzbieDesk embedded application validation failed after installation: {:?}",
             result
         );
         return result;
@@ -550,25 +543,8 @@ pub fn install_service() -> bool {
 pub fn is_installed_daemon(prompt: bool) -> bool {
     let daemon = format!("{}_service.plist", crate::get_full_name());
     let agent = format!("{}_server.plist", crate::get_full_name());
+    let daemon_plist_file = format!("/Library/LaunchDaemons/{}", daemon);
     let agent_plist_file = format!("/Library/LaunchAgents/{}", agent);
-    if !prompt {
-        // in macos 13, there is new way to check if they are running or enabled, https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos#Respond-to-changes-in-System-Settings
-        if !std::path::Path::new(&format!("/Library/LaunchDaemons/{}", daemon)).exists() {
-            return false;
-        }
-        if !std::path::Path::new(&agent_plist_file).exists() {
-            return false;
-        }
-        return true;
-    }
-
-    let Some(install_script) = PRIVILEGES_SCRIPTS_DIR.get_file("install.scpt") else {
-        return false;
-    };
-    let Some(install_script_body) = install_script.contents_utf8().map(correct_app_name) else {
-        return false;
-    };
-
     let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
         return false;
     };
@@ -580,6 +556,20 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
         return false;
     };
     let Some(agent_plist_body) = agent_plist.contents_utf8().map(correct_app_name) else {
+        return false;
+    };
+    if !prompt {
+        // in macos 13, there is new way to check if they are running or enabled, https://developer.apple.com/documentation/servicemanagement/updating-helper-executables-from-earlier-versions-of-macos#Respond-to-changes-in-System-Settings
+        return std::fs::read_to_string(&daemon_plist_file)
+            .is_ok_and(|body| body == daemon_plist_body)
+            && std::fs::read_to_string(&agent_plist_file)
+                .is_ok_and(|body| body == agent_plist_body);
+    }
+
+    let Some(install_script) = PRIVILEGES_SCRIPTS_DIR.get_file("install.scpt") else {
+        return false;
+    };
+    let Some(install_script_body) = install_script.contents_utf8().map(correct_app_name) else {
         return false;
     };
 
@@ -609,13 +599,6 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
             {
                 let installed = std::path::Path::new(&agent_plist_file).exists();
                 log::info!("Agent file {} installed: {}", agent_plist_file, installed);
-                if installed {
-                    log::info!("launch server");
-                    std::process::Command::new("launchctl")
-                        .args(&["load", "-w", &agent_plist_file])
-                        .status()
-                        .ok();
-                }
             }
             Ok(output) => {
                 log::error!(
@@ -807,7 +790,7 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
                     if show_new_window {
                         std::process::Command::new("open")
                             .arg("-n")
-                            .arg(&format!("/Applications/{}.app", crate::get_app_name()))
+                            .arg(IZZBIE_ZERO_APP_PATH)
                             .spawn()
                             .ok();
                         // leave open a little time
@@ -1272,13 +1255,7 @@ pub fn block_input(_v: bool) -> (bool, String) {
 }
 
 pub fn is_installed() -> bool {
-    if let Ok(p) = std::env::current_exe() {
-        return p
-            .to_str()
-            .unwrap_or_default()
-            .starts_with(&format!("/Applications/{}.app", crate::get_app_name()));
-    }
-    false
+    current_izzbiedesk_app().is_ok()
 }
 
 pub fn quit_gui() {

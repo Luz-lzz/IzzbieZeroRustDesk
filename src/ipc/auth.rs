@@ -90,11 +90,11 @@ fn macos_service_ipc_allows_gui_and_service_binaries(
         return false;
     }
 
-    // On installed macOS builds, `_service` is listened by the `service` binary while the GUI
-    // process connects from the app executable within the same app bundle.
+    // On installed macOS builds, `_service` is listened by the product-named service helper
+    // while the GUI process connects from the app executable within the same app bundle.
     let gui_exe_name = std::ffi::OsString::from(crate::get_app_name());
     let gui_exe = gui_exe_name.as_os_str();
-    let service_exe = std::ffi::OsStr::new("service");
+    let service_exe = std::ffi::OsStr::new("IzzbieDeskService");
     let allowed_exe = [Some(gui_exe), Some(service_exe)];
     let peer_name = peer_exe.file_name();
     let current_name = current_exe.file_name();
@@ -607,11 +607,9 @@ pub(crate) fn authorize_user_server_process(
     let Ok(peer_exe) = peer_exe_canonical_path_by_pid(peer_pid) else {
         return false;
     };
-    let expected_path = PathBuf::from(format!(
-        "/Applications/{}.app/Contents/MacOS/{}",
-        crate::get_app_name(),
-        crate::get_app_name()
-    ));
+    let expected_path = Path::new(crate::platform::macos::IZZBIE_DESK_APP_PATH)
+        .join("Contents/MacOS")
+        .join(crate::get_app_name());
     let Ok(expected_path) = fs::canonicalize(expected_path) else {
         return false;
     };
@@ -871,6 +869,25 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn test_macos_service_ipc_accepts_product_named_helper() {
+        let directory = std::path::Path::new(
+            "/Applications/IzzbieZero.app/Contents/SharedSupport/IzzbieDesk.app/Contents/MacOS",
+        );
+        let gui_executable = directory.join(crate::get_app_name());
+        assert!(super::macos_service_ipc_allows_gui_and_service_binaries(
+            &gui_executable,
+            &directory.join("IzzbieDeskService"),
+            crate::POSTFIX_SERVICE,
+        ));
+        assert!(!super::macos_service_ipc_allows_gui_and_service_binaries(
+            &gui_executable,
+            &directory.join("service"),
+            crate::POSTFIX_SERVICE,
+        ));
+    }
+
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn test_service_peer_uid_policy() {
