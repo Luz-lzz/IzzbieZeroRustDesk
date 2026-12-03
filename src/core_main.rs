@@ -798,6 +798,20 @@ fn remote_access_result_json(
     .to_string()
 }
 
+fn parse_remote_access_port(value: &str) -> Option<u16> {
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u16>().ok().filter(|port| *port > 0)
+}
+
+fn update_remote_access_port_option(
+    options: &mut std::collections::HashMap<String, String>,
+    port: u16,
+) {
+    options.insert(keys::OPTION_DIRECT_ACCESS_PORT.to_owned(), port.to_string());
+}
+
 #[cfg(target_os = "macos")]
 fn print_mac_service_result(result: crate::platform::macos::MacServiceInstallResult) {
     let (name, code) = match result {
@@ -869,7 +883,7 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
             remote_access_result_json(
                 "invalid-arguments",
                 REMOTE_ACCESS_EXIT_INVALID_ARGS,
-                Some("expected enable <port> --password-stdin, disable, status, permissions, or set-permission <option> <Y|N>"),
+                Some("expected enable <port> --password-stdin, disable, set-port <port>, status, permissions, or set-permission <option> <Y|N>"),
             )
         );
         std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
@@ -998,6 +1012,57 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
                 "{}",
                 remote_access_result_json("success", 0, None)
             );
+            std::process::exit(0);
+        }
+        "set-port" => {
+            if args.len() != 3 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected set-port <port>"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            let Some(port) = parse_remote_access_port(&args[2]) else {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("port must be an integer between 1 and 65535"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            };
+            if !remote_access_service_running() {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "service-not-running",
+                        REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING,
+                        Some("IzzbieDesk server is not running"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING);
+            }
+            let mut options = crate::ipc::get_options();
+            update_remote_access_port_option(&mut options, port);
+            if let Err(error) = crate::ipc::set_options_with_ack(options.clone()) {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "config-failed",
+                        REMOTE_ACCESS_EXIT_CONFIG_FAILED,
+                        Some(&error.to_string()),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+            }
+            config::Config::set_options(options);
+            println!("{}", remote_access_result_json("success", 0, None));
             std::process::exit(0);
         }
         "permissions" => {
@@ -1285,8 +1350,9 @@ fn update_remote_access_permission_options(
 #[cfg(test)]
 mod remote_access_tests {
     use super::{
-        materialize_remote_access_permissions, remote_access_option_permissions_json,
-        remote_access_port_from_option, update_remote_access_permission_options,
+        materialize_remote_access_permissions, parse_remote_access_port,
+        remote_access_option_permissions_json, remote_access_port_from_option,
+        update_remote_access_permission_options, update_remote_access_port_option,
         DEFAULT_REMOTE_ACCESS_PORT, REMOTE_ACCESS_PERMISSION_OPTIONS,
     };
     use base::config::keys;
@@ -1309,6 +1375,49 @@ mod remote_access_tests {
         assert_eq!(
             remote_access_port_from_option("", false),
             DEFAULT_REMOTE_ACCESS_PORT
+        );
+    }
+
+    #[test]
+    fn remote_access_port_validation_accepts_only_supported_range() {
+        assert_eq!(parse_remote_access_port("1"), Some(1));
+        assert_eq!(parse_remote_access_port("65535"), Some(65535));
+        for value in ["", "0", "65536", "-1", "+1", "1.5", "port"] {
+            assert_eq!(parse_remote_access_port(value), None);
+        }
+    }
+
+    #[test]
+    fn remote_access_port_update_preserves_other_options() {
+        let mut options = std::collections::HashMap::from([
+            (
+                keys::OPTION_DIRECT_ACCESS_PORT.to_owned(),
+                "31118".to_owned(),
+            ),
+            ("direct-server".to_owned(), "Y".to_owned()),
+            ("approve-mode".to_owned(), "password-click".to_owned()),
+            (keys::OPTION_ENABLE_KEYBOARD.to_owned(), "N".to_owned()),
+        ]);
+
+        update_remote_access_port_option(&mut options, 32118);
+
+        assert_eq!(options.len(), 4);
+        assert_eq!(
+            options
+                .get(keys::OPTION_DIRECT_ACCESS_PORT)
+                .map(String::as_str),
+            Some("32118")
+        );
+        assert_eq!(options.get("direct-server").map(String::as_str), Some("Y"));
+        assert_eq!(
+            options.get("approve-mode").map(String::as_str),
+            Some("password-click")
+        );
+        assert_eq!(
+            options
+                .get(keys::OPTION_ENABLE_KEYBOARD)
+                .map(String::as_str),
+            Some("N")
         );
     }
 
