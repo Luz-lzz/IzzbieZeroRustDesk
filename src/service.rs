@@ -17,5 +17,6 @@ fn main() {
         std::process::exit(0);
     }
     hbb_common::init_log(false, "service");
+    librustdesk::core_main::start_executable_presence_monitor();
     crate::start_os_service();
 }

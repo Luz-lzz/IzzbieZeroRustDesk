@@ -29,6 +29,42 @@ pub enum CoreMainAction {
 }
 
 #[cfg(target_os = "macos")]
+pub fn start_executable_presence_monitor() {
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => {
+            log::error!("Failed to get current executable: {error}");
+            return;
+        }
+    };
+    if let Err(error) = std::thread::Builder::new()
+        .name("executable-presence-check".to_owned())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            match executable.try_exists() {
+                Ok(true) => {}
+                Ok(false) => {
+                    log::info!(
+                        "Current executable {} no longer exists; exiting",
+                        executable.display()
+                    );
+                    std::process::exit(0);
+                }
+                Err(error) => hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(60),
+                    warn,
+                    "Failed to check current executable {}: {}",
+                    executable.display(),
+                    error
+                ),
+            }
+        })
+    {
+        log::error!("Failed to start current executable check: {error}");
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAction> {
     match result {
         Ok(()) => None,
@@ -422,6 +458,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(target_os = "macos")]
             {
+                start_executable_presence_monitor();
                 let handler = std::thread::spawn(move || crate::start_server(true, false));
                 crate::tray::start_tray();
                 // prevent server exit when encountering errors from tray
