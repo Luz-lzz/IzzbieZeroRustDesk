@@ -1581,6 +1581,39 @@ fn remote_access_permissions_json() -> serde_json::Map<String, serde_json::Value
     permissions
 }
 
+#[cfg(feature = "flutter")]
+fn encode_device_id_param(device_id: &str) -> Option<String> {
+    if device_id.is_empty() {
+        return None;
+    }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("device_id", device_id);
+    Some(query.finish())
+}
+
+#[cfg(all(test, feature = "flutter"))]
+mod device_id_tests {
+    use super::encode_device_id_param;
+
+    #[test]
+    fn device_id_param_rejects_only_empty_value() {
+        assert_eq!(encode_device_id_param(""), None);
+        assert_eq!(encode_device_id_param(" "), Some("device_id=+".to_owned()));
+        assert_eq!(
+            encode_device_id_param("line\nbreak"),
+            Some("device_id=line%0Abreak".to_owned())
+        );
+    }
+
+    #[test]
+    fn device_id_query_value_is_encoded() {
+        assert_eq!(
+            encode_device_id_param("A&x=1 +/%"),
+            Some("device_id=A%26x%3D1+%2B%2F%25".to_owned())
+        );
+    }
+}
+
 /// invoke a new connection
 ///
 /// [Note]
@@ -1591,6 +1624,7 @@ fn remote_access_permissions_json() -> serde_json::Map<String, serde_json::Value
 fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<String>> {
     let mut authority = None;
     let mut id = None;
+    let mut device_id_param = None;
     let mut param_array = vec![];
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1604,6 +1638,12 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
                     param_array.push(format!("password={password}"));
                 }
             }
+            "--device-id" => {
+                let Some(value) = args.next().and_then(|value| encode_device_id_param(&value)) else {
+                    return None;
+                };
+                device_id_param = Some(value);
+            }
             "--relay" => {
                 param_array.push(format!("relay=true"));
             }
@@ -1615,6 +1655,9 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             _ => {}
         }
+    }
+    if let Some(device_id_param) = device_id_param {
+        param_array.push(device_id_param);
     }
     let mut uni_links = Default::default();
     if let Some(authority) = authority {

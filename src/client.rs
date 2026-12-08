@@ -72,7 +72,7 @@ use hbb_common::{
     AddrMangle, ResultType, Stream,
 };
 use base::{
-    config::keys,
+    config::{device_password::DevicePasswordConfig, keys},
     fs::JobType,
     message_proto::{option_message::BoolOption, *},
 };
@@ -2857,10 +2857,12 @@ struct ConnToken {
 #[derive(Default)]
 pub struct LoginConfigHandler {
     id: String,
+    device_id: Option<String>,
     pub conn_type: ConnType,
     pub is_terminal_admin: bool,
     hash: Hash,
     password: Vec<u8>, // remember password for reconnect
+    remembered_password: Vec<u8>,
     pub remember: bool,
     config: PeerConfig,
     pub port_forward: (String, i32),
@@ -2924,6 +2926,29 @@ impl LoginConfigHandler {
         self.hash = hash;
     }
 
+    pub(crate) fn initialize_with_device_id(
+        &mut self,
+        id: String,
+        conn_type: ConnType,
+        switch_uuid: Option<String>,
+        force_relay: bool,
+        adapter_luid: Option<i64>,
+        shared_password: Option<String>,
+        conn_token: Option<String>,
+        device_id: Option<String>,
+    ) {
+        self.device_id = device_id.filter(|device_id| !device_id.is_empty());
+        self.initialize(
+            id,
+            conn_type,
+            switch_uuid,
+            force_relay,
+            adapter_luid,
+            shared_password,
+            conn_token,
+        );
+    }
+
     /// Initialize the login config handler.
     ///
     /// # Arguments
@@ -2979,8 +3004,13 @@ impl LoginConfigHandler {
 
         self.id = id;
         self.conn_type = conn_type;
-        let config = self.load_config();
-        self.remember = !config.password.is_empty();
+        let mut config = self.load_config();
+        self.remembered_password =
+            Self::select_remembered_password(self.device_id.as_deref(), &config);
+        self.remember = !self.remembered_password.is_empty();
+        if self.device_id.is_some() {
+            config.password.clear();
+        }
         self.config = config;
 
         let conn_token = conn_token
@@ -3071,6 +3101,21 @@ impl LoginConfigHandler {
     pub fn load_config(&self) -> PeerConfig {
         debug_assert!(self.id.len() > 0);
         PeerConfig::load(&self.id)
+    }
+
+    fn select_remembered_password(device_id: Option<&str>, config: &PeerConfig) -> Vec<u8> {
+        Self::select_remembered_password_with(device_id, config, DevicePasswordConfig::get)
+    }
+
+    fn select_remembered_password_with(
+        device_id: Option<&str>,
+        config: &PeerConfig,
+        get_device_password: impl FnOnce(&str) -> Option<Vec<u8>>,
+    ) -> Vec<u8> {
+        match device_id {
+            Some(device_id) => get_device_password(device_id).unwrap_or_default(),
+            None => config.password.clone(),
+        }
     }
 
     /// Save a [`PeerConfig`] into the handler.
@@ -3696,28 +3741,67 @@ impl LoginConfigHandler {
         let mut config = self.load_config();
         config.info = serde;
         let password = self.password.clone();
-        let password0 = config.password.clone();
         let remember = self.remember;
         let hash = self.hash.clone();
-        if remember {
-            // remember is true: use PeerConfig password or ui login
-            // not sync shared password to recent
-            if !password.is_empty()
-                && password != password0
-                && !self.password_source.is_shared_ab(&password, &hash)
-            {
-                config.password = password.clone();
-                log::debug!("remember password of {}", self.id);
-            }
-        } else {
-            if self.password_source.is_personal_ab(&password) {
-                // sync personal ab password to recent automatically
-                config.password = password.clone();
+        if let Some(device_id) = self.device_id.as_deref() {
+            if remember {
+                if !password.is_empty()
+                    && !self.password_source.is_shared_ab(&password, &hash)
+                {
+                    let changed = password != self.remembered_password;
+                    if let Err(err) = DevicePasswordConfig::set(device_id, &password) {
+                        log::error!("Failed to store device password: {err}");
+                    }
+                    self.remembered_password = password.clone();
+                    if changed {
+                        log::debug!("remember password of {}", self.id);
+                    }
+                }
+            } else if self.password_source.is_personal_ab(&password) {
+                if let Err(err) = DevicePasswordConfig::set(device_id, &password) {
+                    log::error!("Failed to store device password: {err}");
+                }
+                self.remembered_password = password.clone();
                 log::debug!("save ab password of {} to recent", self.id);
-            } else if !password0.is_empty() {
-                config.password = Default::default();
-                log::debug!("remove password of {}", self.id);
+            } else {
+                let had_password = !self.remembered_password.is_empty();
+                if let Err(err) = DevicePasswordConfig::remove(device_id) {
+                    log::error!("Failed to remove device password: {err}");
+                }
+                self.remembered_password.clear();
+                if had_password {
+                    log::debug!("remove password of {}", self.id);
+                }
             }
+            config.options.insert(
+                keys::OPTION_IZZBIE_DEVICE_ID.to_owned(),
+                device_id.to_owned(),
+            );
+            config.password.clear();
+        } else {
+            let password0 = config.password.clone();
+            if remember {
+                // remember is true: use PeerConfig password or ui login
+                // not sync shared password to recent
+                if !password.is_empty()
+                    && password != password0
+                    && !self.password_source.is_shared_ab(&password, &hash)
+                {
+                    config.password = password.clone();
+                    log::debug!("remember password of {}", self.id);
+                }
+            } else {
+                if self.password_source.is_personal_ab(&password) {
+                    // sync personal ab password to recent automatically
+                    config.password = password.clone();
+                    log::debug!("save ab password of {} to recent", self.id);
+                } else if !password0.is_empty() {
+                    config.password = Default::default();
+                    log::debug!("remove password of {}", self.id);
+                }
+            }
+            self.remembered_password = config.password.clone();
+            config.options.remove(keys::OPTION_IZZBIE_DEVICE_ID);
         }
         if let Some((_, b, c)) = self.other_server.as_ref() {
             if b != PUBLIC_SERVER {
@@ -3736,11 +3820,14 @@ impl LoginConfigHandler {
         #[cfg(feature = "flutter")]
         {
             // sync connected password to personal ab automatically if it is not shared password
-            if !config.password.is_empty()
+            if !self.remembered_password.is_empty()
                 && !self.password_source.is_shared_ab(&password, &hash)
                 && !self.password_source.is_personal_ab(&password)
             {
-                let hash = base64::encode(config.password.clone(), base64::Variant::Original);
+                let hash = base64::encode(
+                    self.remembered_password.clone(),
+                    base64::Variant::Original,
+                );
                 let evt: HashMap<&str, String> = HashMap::from([
                     ("name", "sync_peer_hash_password_to_personal_ab".to_string()),
                     ("id", self.id.clone()),
@@ -3985,6 +4072,57 @@ impl LoginConfigHandler {
         } else {
             "terminal-service-id"
         }
+    }
+}
+
+#[cfg(test)]
+mod login_config_tests {
+    use super::*;
+
+    fn peer_config_with_password() -> PeerConfig {
+        PeerConfig {
+            password: b"ip-password".to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn legacy_session_uses_peer_config_password() {
+        let config = peer_config_with_password();
+        let password = LoginConfigHandler::select_remembered_password_with(
+            None,
+            &config,
+            |_| panic!("legacy session must not read a device password"),
+        );
+
+        assert_eq!(password, config.password);
+    }
+
+    #[test]
+    fn device_session_uses_only_its_device_password() {
+        let config = peer_config_with_password();
+        let password = LoginConfigHandler::select_remembered_password_with(
+            Some("1001"),
+            &config,
+            |device_id| {
+                assert_eq!(device_id, "1001");
+                Some(b"device-password".to_vec())
+            },
+        );
+
+        assert_eq!(password, b"device-password");
+    }
+
+    #[test]
+    fn missing_device_password_does_not_fall_back_to_peer_config_password() {
+        let config = peer_config_with_password();
+        let password = LoginConfigHandler::select_remembered_password_with(
+            Some("1001"),
+            &config,
+            |_| None,
+        );
+
+        assert!(password.is_empty());
     }
 }
 
@@ -4735,9 +4873,9 @@ pub async fn handle_hash(
             lc.write().unwrap().password_source = PasswordSource::SharedAb(shared_password);
         }
     }
-    // peer config password
+    // remembered password
     if password.is_empty() {
-        password = lc.read().unwrap().config.password.clone();
+        password = lc.read().unwrap().remembered_password.clone();
         if !password.is_empty() {
             lc.write().unwrap().password_source = Default::default();
         }
@@ -4873,7 +5011,7 @@ pub async fn handle_login_from_ui(
     let mut hash_password = if password.is_empty() {
         let mut password2 = lc.read().unwrap().password.clone();
         if password2.is_empty() {
-            password2 = lc.read().unwrap().config.password.clone();
+            password2 = lc.read().unwrap().remembered_password.clone();
             if !password2.is_empty() {
                 lc.write().unwrap().password_source = Default::default();
             }

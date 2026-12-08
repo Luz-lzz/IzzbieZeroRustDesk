@@ -4117,6 +4117,7 @@ class FFI {
     bool isTerminal = false,
     String? switchUuid,
     String? password,
+    String? deviceId,
     bool? isSharedPassword,
     String? connToken,
     bool? forceRelay,
@@ -4168,6 +4169,7 @@ class FFI {
         password: password ?? '',
         isSharedPassword: isSharedPassword ?? false,
         connToken: connToken,
+        deviceId: deviceId,
       );
     } else if (display != null) {
       if (displays == null) {

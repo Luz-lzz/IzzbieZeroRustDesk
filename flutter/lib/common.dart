@@ -2305,6 +2305,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   UriLinkType? type;
   String? id;
   String? password;
+  String? deviceId;
   String? switchUuid;
   bool? forceRelay;
   for (int i = 0; i < args.length; i++) {
@@ -2350,6 +2351,14 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         password = args[i + 1];
         i++;
         break;
+      case '--device-id':
+        if (i + 1 >= args.length || args[i + 1].isEmpty) {
+          debugPrint('Rejected empty device ID');
+          return true;
+        }
+        deviceId = args[i + 1];
+        i++;
+        break;
       case '--switch_uuid':
         switchUuid = args[i + 1];
         i++;
@@ -2367,6 +2376,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newRemoteDesktop(id!,
               password: password,
+              deviceId: deviceId,
               switchUuid: switchUuid,
               forceRelay: forceRelay);
         });
@@ -2374,7 +2384,9 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case UriLinkType.fileTransfer:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newFileTransfer(id!,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              deviceId: deviceId,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.viewCamera:
@@ -2386,7 +2398,9 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case UriLinkType.portForward:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newPortForward(id!, false,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              deviceId: deviceId,
+              forceRelay: forceRelay);
         });
         break;
       case UriLinkType.rdp:
@@ -2398,7 +2412,9 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case UriLinkType.terminal:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newTerminal(id!,
-              password: password, forceRelay: forceRelay);
+              password: password,
+              deviceId: deviceId,
+              forceRelay: forceRelay);
         });
         break;
     }
@@ -2583,6 +2599,9 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
     var param = queryParameters;
     String? password = param["password"];
     if (password != null) args.addAll(['--password', password]);
+    if (param.containsKey("device_id")) {
+      args.addAll(['--device-id', param["device_id"] ?? '']);
+    }
     String? switch_uuid = param["switch_uuid"];
     if (switch_uuid != null) args.addAll(['--switch_uuid', switch_uuid]);
     if (param["relay"] != null) args.add("--relay");
