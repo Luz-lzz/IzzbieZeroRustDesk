@@ -849,6 +849,32 @@ fn update_remote_access_port_option(
     options.insert(keys::OPTION_DIRECT_ACCESS_PORT.to_owned(), port.to_string());
 }
 
+fn parse_remote_access_prevent_idle_system_sleep(value: &str) -> Option<bool> {
+    match value {
+        "Y" => Some(true),
+        "N" => Some(false),
+        _ => None,
+    }
+}
+
+fn remote_access_prevent_idle_system_sleep(
+    options: &std::collections::HashMap<String, String>,
+) -> bool {
+    options
+        .get(keys::OPTION_PREVENT_IDLE_SYSTEM_SLEEP)
+        .is_some_and(|value| value == "Y")
+}
+
+fn update_remote_access_prevent_idle_system_sleep_option(
+    options: &mut std::collections::HashMap<String, String>,
+    enabled: bool,
+) {
+    options.insert(
+        keys::OPTION_PREVENT_IDLE_SYSTEM_SLEEP.to_owned(),
+        (if enabled { "Y" } else { "N" }).to_owned(),
+    );
+}
+
 #[cfg(target_os = "macos")]
 fn print_mac_service_result(result: crate::platform::macos::MacServiceInstallResult) {
     let (name, code) = match result {
@@ -920,7 +946,7 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
             remote_access_result_json(
                 "invalid-arguments",
                 REMOTE_ACCESS_EXIT_INVALID_ARGS,
-                Some("expected enable <port> --password-stdin, disable, set-port <port>, status, permissions, or set-permission <option> <Y|N>"),
+                Some("expected enable <port> --password-stdin, disable, set-port <port>, set-prevent-idle-system-sleep <Y|N>, status, permissions, or set-permission <option> <Y|N>"),
             )
         );
         std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
@@ -1099,6 +1125,56 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
                 std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
             }
             config::Config::set_options(options);
+            println!("{}", remote_access_result_json("success", 0, None));
+            std::process::exit(0);
+        }
+        "set-prevent-idle-system-sleep" => {
+            if args.len() != 3 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected set-prevent-idle-system-sleep <Y|N>"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            let Some(enabled) = parse_remote_access_prevent_idle_system_sleep(&args[2]) else {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("prevent idle system sleep value must be Y or N"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            };
+            if !remote_access_service_running() {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "service-not-running",
+                        REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING,
+                        Some("IzzbieDesk server is not running"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING);
+            }
+            let mut options = crate::ipc::get_options();
+            update_remote_access_prevent_idle_system_sleep_option(&mut options, enabled);
+            if let Err(error) = crate::ipc::set_options_with_ack(options) {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "config-failed",
+                        REMOTE_ACCESS_EXIT_CONFIG_FAILED,
+                        Some(&error.to_string()),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+            }
             println!("{}", remote_access_result_json("success", 0, None));
             std::process::exit(0);
         }
@@ -1307,12 +1383,19 @@ fn remote_access_status_json() -> String {
         enabled,
     );
     let permissions = remote_access_permissions_json();
+    let service_running = remote_access_service_running();
+    let options = if service_running {
+        crate::ipc::get_options()
+    } else {
+        config::Config::get_options()
+    };
     serde_json::json!({
         "result": "success",
         "code": 0,
         "installed": installed,
         "enabled": enabled,
-        "service": remote_access_service_running(),
+        "service": service_running,
+        "preventIdleSystemSleep": remote_access_prevent_idle_system_sleep(&options),
         "port": port,
         "permission": if permissions.values().any(|value| value == false) { "missing" } else { "available" },
         "permissions": permissions,
@@ -1388,8 +1471,10 @@ fn update_remote_access_permission_options(
 mod remote_access_tests {
     use super::{
         materialize_remote_access_permissions, parse_remote_access_port,
-        remote_access_option_permissions_json, remote_access_port_from_option,
+        parse_remote_access_prevent_idle_system_sleep, remote_access_option_permissions_json,
+        remote_access_port_from_option, remote_access_prevent_idle_system_sleep,
         update_remote_access_permission_options, update_remote_access_port_option,
+        update_remote_access_prevent_idle_system_sleep_option,
         DEFAULT_REMOTE_ACCESS_PORT, REMOTE_ACCESS_PERMISSION_OPTIONS,
     };
     use base::config::keys;
@@ -1456,6 +1541,59 @@ mod remote_access_tests {
                 .map(String::as_str),
             Some("N")
         );
+    }
+
+    #[test]
+    fn prevent_idle_system_sleep_defaults_to_disabled() {
+        assert!(!remote_access_prevent_idle_system_sleep(
+            &std::collections::HashMap::new()
+        ));
+    }
+
+    #[test]
+    fn prevent_idle_system_sleep_validation_accepts_only_y_or_n() {
+        assert_eq!(parse_remote_access_prevent_idle_system_sleep("Y"), Some(true));
+        assert_eq!(parse_remote_access_prevent_idle_system_sleep("N"), Some(false));
+        for value in ["", "y", "n", "true", "false", "1", "0", " Y", "Y "] {
+            assert_eq!(parse_remote_access_prevent_idle_system_sleep(value), None);
+        }
+    }
+
+    #[test]
+    fn prevent_idle_system_sleep_update_preserves_other_options() {
+        let original = std::collections::HashMap::from([
+            ("direct-server".to_owned(), "Y".to_owned()),
+            ("approve-mode".to_owned(), "password-click".to_owned()),
+            (keys::OPTION_ENABLE_KEYBOARD.to_owned(), "N".to_owned()),
+        ]);
+        let mut options = original.clone();
+
+        for enabled in [true, false] {
+            update_remote_access_prevent_idle_system_sleep_option(&mut options, enabled);
+
+            assert_eq!(remote_access_prevent_idle_system_sleep(&options), enabled);
+            assert_eq!(options.len(), original.len() + 1);
+            assert_eq!(
+                options
+                    .get(keys::OPTION_PREVENT_IDLE_SYSTEM_SLEEP)
+                    .map(String::as_str),
+                Some(if enabled { "Y" } else { "N" })
+            );
+            for (key, value) in &original {
+                assert_eq!(options.get(key), Some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn prevent_idle_system_sleep_status_rejects_unrecognized_values() {
+        for value in ["", "N", "y", "true", "1"] {
+            let options = std::collections::HashMap::from([(
+                keys::OPTION_PREVENT_IDLE_SYSTEM_SLEEP.to_owned(),
+                value.to_owned(),
+            )]);
+            assert!(!remote_access_prevent_idle_system_sleep(&options));
+        }
     }
 
     #[test]

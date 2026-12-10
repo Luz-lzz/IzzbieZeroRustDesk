@@ -713,6 +713,8 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         wait_initial_config_sync().await;
+        #[cfg(target_os = "macos")]
+        let _prevent_idle_system_sleep = crate::platform::macos::PreventIdleSystemSleepGuard::new();
         allow_err!(crate::trusted_devices::initialize());
         #[cfg(target_os = "windows")]
         crate::platform::try_kill_broker();
@@ -880,6 +882,8 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                                                 continue;
                                             }
                                         }
+                                        #[cfg(target_os = "macos")]
+                                        crate::platform::macos::sync_prevent_idle_system_sleep();
                                         log::info!("sync config from root");
                                     } else {
                                         // only on macos, because this issue was only reproduced on macos

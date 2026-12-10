@@ -2418,6 +2418,64 @@ pub fn elevate(args: Vec<&str>, prompt: &str) -> ResultType<bool> {
     }
 }
 
+#[derive(Default)]
+struct PreventIdleSystemSleepState {
+    assertion: Option<keepawake::AwakeHandle>,
+}
+
+static PREVENT_IDLE_SYSTEM_SLEEP: Mutex<Option<PreventIdleSystemSleepState>> = Mutex::new(None);
+
+pub(crate) struct PreventIdleSystemSleepGuard;
+
+impl PreventIdleSystemSleepGuard {
+    pub(crate) fn new() -> Self {
+        *PREVENT_IDLE_SYSTEM_SLEEP.lock().unwrap() = Some(Default::default());
+        sync_prevent_idle_system_sleep();
+        Self
+    }
+}
+
+impl Drop for PreventIdleSystemSleepGuard {
+    fn drop(&mut self) {
+        release_prevent_idle_system_sleep();
+    }
+}
+
+pub(crate) fn sync_prevent_idle_system_sleep() {
+    use base::config::keys;
+    use hbb_common::config::Config;
+
+    let mut state = PREVENT_IDLE_SYSTEM_SLEEP.lock().unwrap();
+    let Some(state) = state.as_mut() else {
+        return;
+    };
+    let enabled = Config::get_option(keys::OPTION_PREVENT_IDLE_SYSTEM_SLEEP) == "Y";
+    if enabled && state.assertion.is_none() {
+        match keepawake::Builder::new()
+            .display(false)
+            .idle(true)
+            .sleep(false)
+            .reason("IzzbieDesk global idle sleep prevention")
+            .create()
+        {
+            Ok(assertion) => state.assertion = Some(assertion),
+            Err(error) => {
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(30),
+                    error,
+                    "Failed to prevent idle system sleep: {error}"
+                );
+            }
+        }
+    } else if !enabled {
+        state.assertion = None;
+    }
+}
+
+pub(crate) fn release_prevent_idle_system_sleep() {
+    PREVENT_IDLE_SYSTEM_SLEEP.lock().unwrap().take();
+}
+
 pub struct WakeLock(Option<keepawake::AwakeHandle>);
 
 impl WakeLock {

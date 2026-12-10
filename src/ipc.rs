@@ -866,6 +866,8 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::Close => {
             log::info!("Receive close message");
             if EXIT_RECV_CLOSE.load(Ordering::SeqCst) {
+                #[cfg(target_os = "macos")]
+                crate::platform::macos::release_prevent_idle_system_sleep();
                 #[cfg(not(target_os = "android"))]
                 crate::server::input_service::fix_key_down_timeout_at_exit();
                 if is_server() {
@@ -1090,6 +1092,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     );
                     return;
                 }
+                #[cfg(target_os = "macos")]
+                crate::platform::macos::sync_prevent_idle_system_sleep();
                 allow_err!(stream.send(&Data::Options(None)).await);
             }
         },
@@ -1120,6 +1124,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                 );
                 return;
             }
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::sync_prevent_idle_system_sleep();
             allow_err!(stream.send(&Data::SyncConfig(None)).await);
         }
         Data::SyncConfig(None) => {
