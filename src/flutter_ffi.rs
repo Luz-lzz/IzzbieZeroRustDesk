@@ -161,7 +161,7 @@ pub fn session_add_sync(
     password: String,
     is_shared_password: bool,
     conn_token: Option<String>,
-    device_id: Option<String>,
+    endpoint: Option<String>,
 ) -> SyncReturn<String> {
     let add_res = session_add(
         &session_id,
@@ -176,7 +176,7 @@ pub fn session_add_sync(
         password,
         is_shared_password,
         conn_token,
-        device_id,
+        endpoint,
     );
     // We can't put the remove call together with `std::env::var("IS_TERMINAL_ADMIN")`.
     // Because there are some `bail!` in `session_add()`, we must make sure `IS_TERMINAL_ADMIN` is removed at last.
@@ -1517,6 +1517,11 @@ pub fn main_load_recent_peers() {
         );
     };
 
+    if crate::common::is_direct_only_product() {
+        push_to_flutter("".to_owned(), None);
+        return;
+    }
+
     if peer_config_path_ready() {
         let vec_id_modified_time_path = PeerConfig::get_vec_id_modified_time_path(&None);
         if vec_id_modified_time_path.is_empty() {
@@ -1583,6 +1588,10 @@ pub fn main_load_fav_peers() {
             serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
         );
     };
+    if crate::common::is_direct_only_product() {
+        push_to_flutter("".to_owned());
+        return;
+    }
     if peer_config_path_ready() {
         let favs = get_fav();
         let mut recent = PeerConfig::peers(Some(favs.clone()));
@@ -1786,6 +1795,13 @@ pub fn session_get_conn_token(session_id: SessionID) -> SyncReturn<Option<String
     } else {
         SyncReturn(None)
     }
+}
+
+pub fn session_get_connection_target(session_id: SessionID) -> SyncReturn<Option<String>> {
+    SyncReturn(
+        sessions::get_session_by_session_id(&session_id)
+            .map(|session| session.connection_target()),
+    )
 }
 
 pub fn cm_handle_incoming_voice_call(id: i32, accept: bool) {

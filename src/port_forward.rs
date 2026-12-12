@@ -71,6 +71,7 @@ fn rdp_display_name(lc: &Arc<RwLock<LoginConfigHandler>>, id: &str) -> String {
 
 pub async fn listen(
     id: String,
+    endpoint: String,
     password: String,
     port: i32,
     interface: impl Interface,
@@ -109,18 +110,17 @@ pub async fn listen(
                         continue;
                     }
                     Claim::Claimed => {
-                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port).await {
+                        if establish_tunnel(&tunnel, &endpoint, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port).await {
                             break;
                         }
                         continue;
                     }
                     Claim::Legacy => {}
                 }
-                let id = id.clone();
                 let password = password.clone();
                 let mut forward = Framed::new(forward, BytesCodec::new());
                 let mut close_port_forward = false;
-                match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, &remote_host, remote_port).await {
+                match connect_and_login(&endpoint, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, &remote_host, remote_port).await {
                     Ok(Some(stream)) => {
                         let interface = interface.clone();
                         tokio::spawn(async move {
@@ -157,7 +157,7 @@ pub async fn listen(
 }
 
 async fn connect_and_login(
-    id: &str,
+    endpoint: &str,
     password: &str,
     ui_receiver: &mut mpsc::UnboundedReceiver<Data>,
     interface: impl Interface,
@@ -175,11 +175,11 @@ async fn connect_and_login(
         ConnType::PORT_FORWARD
     };
     let ((mut stream, direct, pk, _kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+        Client::start(endpoint, key, token, conn_type, interface.clone()).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
     interface.update_direct(Some(direct));
-    if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {
+    if !stream.is_secured() && !crate::common::is_direct_ip_access(endpoint) {
         if !confirm_insecure_connection(&interface, ui_receiver).await {
             *close_port_forward = true;
             return Ok(None);
@@ -352,7 +352,7 @@ async fn login_from_ui(
 /// the listener should stop.
 async fn establish_tunnel(
     tunnel: &Tunnel,
-    id: &str,
+    endpoint: &str,
     password: &str,
     ui_receiver: &mut mpsc::UnboundedReceiver<Data>,
     interface: &impl Interface,
@@ -366,7 +366,7 @@ async fn establish_tunnel(
 ) -> bool {
     let mut forward = Framed::new(forward, BytesCodec::new());
     let mut close_port_forward = false;
-    match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port).await {
+    match connect_and_login_mux(endpoint, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port).await {
         Ok(Some(outcome)) if outcome.mux => {
             let handle = tunnel.set_muxed(outcome.stream, interface.clone());
             if !outcome.local_eof {
@@ -404,7 +404,7 @@ async fn establish_tunnel(
 /// caller's next step depends on it. The login itself is the raw pipe's,
 /// told to ask for the tunnel.
 async fn connect_and_login_mux(
-    id: &str,
+    endpoint: &str,
     password: &str,
     ui_receiver: &mut mpsc::UnboundedReceiver<Data>,
     interface: impl Interface,
@@ -422,11 +422,11 @@ async fn connect_and_login_mux(
         ConnType::PORT_FORWARD
     };
     let ((mut stream, direct, pk, _kcp, _stream_type), (feedback, rendezvous_server)) =
-        Client::start(id, key, token, conn_type, interface.clone()).await?;
+        Client::start(endpoint, key, token, conn_type, interface.clone()).await?;
     let mut trust = crate::trusted_devices::client::Session::new(
         &interface.get_lch().read().unwrap(), stream.is_secured(), pk.as_deref())?;
     interface.update_direct(Some(direct));
-    if !stream.is_secured() && !crate::common::is_direct_ip_access(id) {
+    if !stream.is_secured() && !crate::common::is_direct_ip_access(endpoint) {
         if !confirm_insecure_connection(&interface, ui_receiver).await {
             *close_port_forward = true;
             return Ok(None);

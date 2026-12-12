@@ -29,7 +29,7 @@ class PortForwardPage extends StatefulWidget {
     Key? key,
     required this.id,
     required this.password,
-    this.deviceId,
+    this.endpoint,
     required this.tabController,
     required this.isRDP,
     required this.isSharedPassword,
@@ -38,7 +38,7 @@ class PortForwardPage extends StatefulWidget {
   }) : super(key: key);
   final String id;
   final String? password;
-  final String? deviceId;
+  final String? endpoint;
   final DesktopTabController tabController;
   final bool isRDP;
   final bool? forceRelay;
@@ -71,7 +71,7 @@ class _PortForwardPageState extends State<PortForwardPage>
     _ffi.start(widget.id,
         isPortForward: true,
         password: widget.password,
-        deviceId: widget.deviceId,
+        endpoint: widget.endpoint,
         isSharedPassword: widget.isSharedPassword,
         forceRelay: widget.forceRelay,
         connToken: widget.connToken,

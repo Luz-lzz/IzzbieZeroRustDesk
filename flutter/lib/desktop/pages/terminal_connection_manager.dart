@@ -14,7 +14,7 @@ class TerminalConnectionManager {
   static FFI getConnection({
     required String peerId,
     required String? password,
-    String? deviceId,
+    String? endpoint,
     required bool? isSharedPassword,
     required bool? forceRelay,
     required String? connToken,
@@ -33,7 +33,7 @@ class TerminalConnectionManager {
     ffi.start(
       peerId,
       password: password,
-      deviceId: deviceId,
+      endpoint: endpoint,
       isSharedPassword: isSharedPassword,
       forceRelay: forceRelay,
       connToken: connToken,

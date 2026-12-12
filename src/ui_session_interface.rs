@@ -220,6 +220,14 @@ impl<T: InvokeUiSession> Session<T> {
             .eq(&ConnType::FILE_TRANSFER)
     }
 
+    pub fn connection_target(&self) -> String {
+        self.lc
+            .read()
+            .unwrap()
+            .connection_target()
+            .to_owned()
+    }
+
     pub fn is_default(&self) -> bool {
         self.lc
             .read()
@@ -2083,6 +2091,7 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 ) {
     if let Err(err) = crate::port_forward::listen(
         handler.get_id(),
+        handler.connection_target(),
         handler.password.clone(),
         port,
         handler.clone(),

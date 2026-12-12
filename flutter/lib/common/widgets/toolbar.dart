@@ -584,7 +584,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         isViewCamera: isViewCamera,
         isTerminal: isTerminal,
         isTcpTunneling: isTcpTunneling,
-        connToken: connToken);
+        connToken: connToken,
+        endpoint: getSessionEndpoint(ffi));
   }
 
   if (isDefaultConn && isDesktop) {

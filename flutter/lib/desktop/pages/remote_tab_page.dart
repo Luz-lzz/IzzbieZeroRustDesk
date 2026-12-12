@@ -97,7 +97,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           display: display,
           displays: displays?.cast<int>(),
           password: params['password'],
-          deviceId: params['deviceId'],
+          endpoint: params['endpoint'],
           toolbarState: ToolbarState(),
           tabController: tabController,
           switchUuid: params['switch_uuid'],
@@ -279,7 +279,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           await DesktopMultiWindow.invokeMethod(
               kMainWindowId,
               kWindowEventMoveTabToNewWindow,
-              '${windowId()},$key,$sessionId,RemoteDesktop');
+              '${windowId()},$key,$sessionId,RemoteDesktop,${getSessionEndpoint(ffi) ?? ''}');
           cancelFunc();
         },
         padding: padding,
@@ -471,7 +471,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           display: display,
           displays: displays?.cast<int>(),
           password: args['password'],
-          deviceId: args['deviceId'],
+          endpoint: args['endpoint'],
           toolbarState: ToolbarState(),
           tabController: tabController,
           switchUuid: switchUuid,

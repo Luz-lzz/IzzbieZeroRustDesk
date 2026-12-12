@@ -340,7 +340,7 @@ void registerSessionShortcutActions(
         pi.isSupportMultiDisplay &&
         bind.sessionGetDisplaysAsIndividualWindows(sessionId: sessionId) ==
             'Y') {
-      openMonitorInNewTabOrWindow(display, ffi.id, pi);
+      openMonitorInNewTabOrWindow(display, ffi.id, pi, ffi);
     } else {
       openMonitorInTheSameTab(display, ffi, pi,
           updateCursorPos: updateCursorPos);

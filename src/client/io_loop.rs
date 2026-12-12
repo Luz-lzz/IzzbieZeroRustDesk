@@ -195,8 +195,9 @@ impl<T: InvokeUiSession> Remote<T> {
             ConnType::default()
         };
 
+        let connection_target = self.handler.get_connection_target();
         match Client::start(
-            &self.handler.get_id(),
+            &connection_target,
             key,
             token,
             conn_type,
@@ -238,7 +239,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler
                     .set_connection_type(is_secured, direct, stream_type); // flutter -> connection_ready
                 if !is_secured
-                    && !crate::common::is_direct_ip_access(&self.handler.get_id())
+                    && !crate::common::is_direct_ip_access(&connection_target)
                     && !client::confirm_insecure_connection(&self.handler, &mut self.receiver).await
                 {
                     self.send_close_reason(&mut peer, "").await;

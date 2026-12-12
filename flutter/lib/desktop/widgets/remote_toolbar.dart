@@ -997,7 +997,7 @@ class _MonitorCycle {
         bind.sessionGetDisplaysAsIndividualWindows(sessionId: ffi.sessionId) ==
             'Y';
     if (isChooseDisplayToOpenInNewWindow) {
-      openMonitorInNewTabOrWindow(target, ffi.id, _pi);
+      openMonitorInNewTabOrWindow(target, ffi.id, _pi, ffi);
     } else {
       openMonitorInTheSameTab(target, ffi, _pi, updateCursorPos: false);
     }
@@ -1291,7 +1291,7 @@ class _MonitorMenu extends StatelessWidget {
                   sessionId: ffi.sessionId) ==
               'Y';
       if (isChooseDisplayToOpenInNewWindow) {
-        openMonitorInNewTabOrWindow(i, ffi.id, pi);
+        openMonitorInNewTabOrWindow(i, ffi.id, pi, ffi);
       } else {
         openMonitorInTheSameTab(i, ffi, pi, updateCursorPos: !isMulti);
       }

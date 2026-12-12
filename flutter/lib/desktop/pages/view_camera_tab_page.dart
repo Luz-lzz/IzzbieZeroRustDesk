@@ -97,6 +97,7 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
           display: display,
           displays: displays?.cast<int>(),
           password: params['password'],
+          endpoint: params['endpoint'],
           toolbarState: ToolbarState(),
           tabController: tabController,
           connToken: params['connToken'],
@@ -271,7 +272,7 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
           await DesktopMultiWindow.invokeMethod(
               kMainWindowId,
               kWindowEventMoveTabToNewWindow,
-              '${windowId()},$key,$sessionId,ViewCamera');
+              '${windowId()},$key,$sessionId,ViewCamera,${getSessionEndpoint(ffi) ?? ''}');
           cancelFunc();
         },
         padding: padding,
@@ -433,6 +434,7 @@ class _ViewCameraTabPageState extends State<ViewCameraTabPage> {
           display: display,
           displays: displays?.cast<int>(),
           password: args['password'],
+          endpoint: args['endpoint'],
           toolbarState: ToolbarState(),
           tabController: tabController,
           connToken: args['connToken'],

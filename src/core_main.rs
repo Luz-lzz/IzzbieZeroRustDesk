@@ -110,6 +110,7 @@ pub fn core_main() -> Option<CoreMainAction> {
                 "--view-camera",
                 "--port-forward",
                 "--terminal",
+                "--terminal-admin",
                 "--rdp",
             ]
             .contains(&arg.as_str())
@@ -1721,7 +1722,7 @@ fn remote_access_permissions_json() -> serde_json::Map<String, serde_json::Value
 
 #[cfg(feature = "flutter")]
 fn encode_device_id_param(device_id: &str) -> Option<String> {
-    if device_id.is_empty() {
+    if !crate::common::is_valid_untrusted_peer_id(device_id) {
         return None;
     }
     let mut query = url::form_urlencoded::Serializer::new(String::new());
@@ -1734,20 +1735,18 @@ mod device_id_tests {
     use super::encode_device_id_param;
 
     #[test]
-    fn device_id_param_rejects_only_empty_value() {
+    fn device_id_param_rejects_invalid_value() {
         assert_eq!(encode_device_id_param(""), None);
-        assert_eq!(encode_device_id_param(" "), Some("device_id=+".to_owned()));
-        assert_eq!(
-            encode_device_id_param("line\nbreak"),
-            Some("device_id=line%0Abreak".to_owned())
-        );
+        assert_eq!(encode_device_id_param(" "), None);
+        assert_eq!(encode_device_id_param("line\nbreak"), None);
+        assert_eq!(encode_device_id_param("invalid/id"), None);
     }
 
     #[test]
     fn device_id_query_value_is_encoded() {
         assert_eq!(
-            encode_device_id_param("A&x=1 +/%"),
-            Some("device_id=A%26x%3D1+%2B%2F%25".to_owned())
+            encode_device_id_param("A&x=1+%"),
+            Some("device_id=A%26x%3D1%2B%25".to_owned())
         );
     }
 }
@@ -1767,7 +1766,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--connect" | "--play" | "--file-transfer" | "--view-camera" | "--port-forward"
-            | "--terminal" | "--rdp" => {
+            | "--terminal" | "--terminal-admin" | "--rdp" => {
                 authority = Some((&arg.to_string()[2..]).to_owned());
                 id = args.next();
             }
@@ -1793,6 +1792,9 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             _ => {}
         }
+    }
+    if crate::common::is_direct_only_product() && device_id_param.is_none() {
+        return None;
     }
     if let Some(device_id_param) = device_id_param {
         param_array.push(device_id_param);

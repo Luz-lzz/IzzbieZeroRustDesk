@@ -66,13 +66,15 @@ class RustDeskMultiWindowManager {
   final List<int> _portForwardWindows = List.empty(growable: true);
   final List<int> _terminalWindows = List.empty(growable: true);
 
-  moveTabToNewWindow(int windowId, String peerId, String sessionId,
-      WindowType windowType) async {
+  moveTabToNewWindow(
+      int windowId, String peerId, String sessionId, WindowType windowType,
+      {String? endpoint}) async {
     var params = {
       'type': windowType.index,
       'id': peerId,
       'tab_window_id': windowId,
       'session_id': sessionId,
+      'endpoint': endpoint,
     };
     if (windowType == WindowType.RemoteDesktop) {
       await _newSession(
@@ -98,7 +100,8 @@ class RustDeskMultiWindowManager {
   // This function must be called in the main window thread.
   // Because the _remoteDesktopWindows is managed in that thread.
   openMonitorSession(int windowId, String peerId, int display, int displayCount,
-      Rect? screenRect, int windowType) async {
+      Rect? screenRect, int windowType,
+      {String? endpoint}) async {
     final isCamera = windowType == WindowType.ViewCamera.index;
     final windowIDs = isCamera ? _viewCameraWindows : _remoteDesktopWindows;
     if (windowIDs.length > 1) {
@@ -124,6 +127,7 @@ class RustDeskMultiWindowManager {
       'tab_window_id': windowId,
       'display': display,
       'displays': displays,
+      'endpoint': endpoint,
     };
     if (screenRect != null) {
       params['screen_rect'] = {
@@ -230,7 +234,7 @@ class RustDeskMultiWindowManager {
     bool? isRDP,
     bool? isSharedPassword,
     String? connToken,
-    String? deviceId,
+    String? endpoint,
   }) async {
     var params = {
       "type": type.index,
@@ -250,8 +254,8 @@ class RustDeskMultiWindowManager {
     if (connToken != null) {
       params['connToken'] = connToken;
     }
-    if (deviceId != null) {
-      params['deviceId'] = deviceId;
+    if (endpoint != null) {
+      params['endpoint'] = endpoint;
     }
     final msg = jsonEncode(params);
 
@@ -274,7 +278,7 @@ class RustDeskMultiWindowManager {
   Future<MultiWindowCallResult> newRemoteDesktop(
     String remoteId, {
     String? password,
-    String? deviceId,
+    String? endpoint,
     bool? isSharedPassword,
     String? switchUuid,
     bool? forceRelay,
@@ -285,7 +289,7 @@ class RustDeskMultiWindowManager {
       remoteId,
       _remoteDesktopWindows,
       password: password,
-      deviceId: deviceId,
+      endpoint: endpoint,
       forceRelay: forceRelay,
       switchUuid: switchUuid,
       isSharedPassword: isSharedPassword,
@@ -295,7 +299,7 @@ class RustDeskMultiWindowManager {
   Future<MultiWindowCallResult> newFileTransfer(
     String remoteId, {
     String? password,
-    String? deviceId,
+    String? endpoint,
     bool? isSharedPassword,
     bool? forceRelay,
     String? connToken,
@@ -306,7 +310,7 @@ class RustDeskMultiWindowManager {
       remoteId,
       _fileTransferWindows,
       password: password,
-      deviceId: deviceId,
+      endpoint: endpoint,
       forceRelay: forceRelay,
       isSharedPassword: isSharedPassword,
       connToken: connToken,
@@ -316,6 +320,7 @@ class RustDeskMultiWindowManager {
   Future<MultiWindowCallResult> newViewCamera(
     String remoteId, {
     String? password,
+    String? endpoint,
     bool? isSharedPassword,
     String? switchUuid,
     bool? forceRelay,
@@ -327,6 +332,7 @@ class RustDeskMultiWindowManager {
       remoteId,
       _viewCameraWindows,
       password: password,
+      endpoint: endpoint,
       forceRelay: forceRelay,
       switchUuid: switchUuid,
       isSharedPassword: isSharedPassword,
@@ -338,7 +344,7 @@ class RustDeskMultiWindowManager {
     String remoteId,
     bool isRDP, {
     String? password,
-    String? deviceId,
+    String? endpoint,
     bool? isSharedPassword,
     bool? forceRelay,
     String? connToken,
@@ -349,7 +355,7 @@ class RustDeskMultiWindowManager {
       remoteId,
       _portForwardWindows,
       password: password,
-      deviceId: deviceId,
+      endpoint: endpoint,
       forceRelay: forceRelay,
       isRDP: isRDP,
       isSharedPassword: isSharedPassword,
@@ -360,7 +366,7 @@ class RustDeskMultiWindowManager {
   Future<MultiWindowCallResult> newTerminal(
     String remoteId, {
     String? password,
-    String? deviceId,
+    String? endpoint,
     bool? isSharedPassword,
     bool? forceRelay,
     String? connToken,
@@ -386,8 +392,8 @@ class RustDeskMultiWindowManager {
       "isSharedPassword": isSharedPassword,
       "connToken": connToken,
     };
-    if (deviceId != null) {
-      params['deviceId'] = deviceId;
+    if (endpoint != null) {
+      params['endpoint'] = endpoint;
     }
     final msg = jsonEncode(params);
 

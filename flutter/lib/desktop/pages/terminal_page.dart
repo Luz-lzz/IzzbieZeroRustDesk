@@ -13,7 +13,7 @@ class TerminalPage extends StatefulWidget {
     Key? key,
     required this.id,
     required this.password,
-    this.deviceId,
+    this.endpoint,
     required this.tabController,
     required this.isSharedPassword,
     required this.terminalId,
@@ -25,7 +25,7 @@ class TerminalPage extends StatefulWidget {
   }) : super(key: key);
   final String id;
   final String? password;
-  final String? deviceId;
+  final String? endpoint;
   final DesktopTabController tabController;
   final bool? forceRelay;
   final bool? isSharedPassword;
@@ -70,7 +70,7 @@ class _TerminalPageState extends State<TerminalPage>
     _ffi = TerminalConnectionManager.getConnection(
       peerId: widget.id,
       password: widget.password,
-      deviceId: widget.deviceId,
+      endpoint: widget.endpoint,
       isSharedPassword: widget.isSharedPassword,
       forceRelay: widget.forceRelay,
       connToken: widget.connToken,

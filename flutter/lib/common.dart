@@ -2293,7 +2293,8 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
           args[i] == '--view-camera' ||
           args[i] == '--port-forward' ||
           args[i] == '--rdp' ||
-          args[i] == '--terminal') {
+          args[i] == '--terminal' ||
+          args[i] == '--terminal-admin') {
         if (i + 1 >= args.length || !_isDirectIpTarget(args[i + 1])) {
           debugPrint('Rejected non-IP IzzbieDesk connection target');
           return true;
@@ -2303,7 +2304,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
 
   UriLinkType? type;
-  String? id;
+  String? connectionTarget;
   String? password;
   String? deviceId;
   String? switchUuid;
@@ -2313,38 +2314,38 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case '--connect':
       case '--play':
         type = UriLinkType.remoteDesktop;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--file-transfer':
         type = UriLinkType.fileTransfer;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--view-camera':
         type = UriLinkType.viewCamera;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--port-forward':
         type = UriLinkType.portForward;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--rdp':
         type = UriLinkType.rdp;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--terminal':
         type = UriLinkType.terminal;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--terminal-admin':
         setEnvTerminalAdmin();
         type = UriLinkType.terminal;
-        id = args[i + 1];
+        connectionTarget = args[i + 1];
         i++;
         break;
       case '--password':
@@ -2352,8 +2353,8 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         i++;
         break;
       case '--device-id':
-        if (i + 1 >= args.length || args[i + 1].isEmpty) {
-          debugPrint('Rejected empty device ID');
+        if (i + 1 >= args.length || !_isValidDeviceId(args[i + 1])) {
+          debugPrint('Rejected invalid device ID');
           return true;
         }
         deviceId = args[i + 1];
@@ -2370,13 +2371,19 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
         break;
     }
   }
+  if (directOnly && type != null && deviceId == null) {
+    debugPrint('Rejected IzzbieDesk connection without a device ID');
+    return true;
+  }
+  final id = directOnly ? deviceId : connectionTarget;
+  final endpoint = directOnly ? connectionTarget : null;
   if (type != null && id != null) {
     switch (type) {
       case UriLinkType.remoteDesktop:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newRemoteDesktop(id!,
               password: password,
-              deviceId: deviceId,
+              endpoint: endpoint,
               switchUuid: switchUuid,
               forceRelay: forceRelay);
         });
@@ -2384,37 +2391,31 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
       case UriLinkType.fileTransfer:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newFileTransfer(id!,
-              password: password,
-              deviceId: deviceId,
-              forceRelay: forceRelay);
+              password: password, endpoint: endpoint, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.viewCamera:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newViewCamera(id!,
-              password: password, forceRelay: forceRelay);
+              password: password, endpoint: endpoint, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.portForward:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newPortForward(id!, false,
-              password: password,
-              deviceId: deviceId,
-              forceRelay: forceRelay);
+              password: password, endpoint: endpoint, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.rdp:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newPortForward(id!, true,
-              password: password, forceRelay: forceRelay);
+              password: password, endpoint: endpoint, forceRelay: forceRelay);
         });
         break;
       case UriLinkType.terminal:
         Future.delayed(Duration.zero, () {
           rustDeskWinManager.newTerminal(id!,
-              password: password,
-              deviceId: deviceId,
-              forceRelay: forceRelay);
+              password: password, endpoint: endpoint, forceRelay: forceRelay);
         });
         break;
     }
@@ -2423,6 +2424,19 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
 
   return false;
+}
+
+bool _isValidDeviceId(String id) {
+  const forbidden = '<>"/\\|?*';
+  return id.isNotEmpty &&
+      utf8.encode(id).length <= 253 &&
+      !id.runes.any((rune) {
+        final character = String.fromCharCode(rune);
+        return rune <= 0x1f ||
+            (rune >= 0x7f && rune <= 0x9f) ||
+            character.trim().isEmpty ||
+            forbidden.contains(character);
+      });
 }
 
 bool _isDirectIpTarget(String target) {
@@ -2445,6 +2459,11 @@ bool _isDirectIpTarget(String target) {
     return parts.length == 1 || _validPort(parts[1]);
   }
   return false;
+}
+
+String? getSessionEndpoint(FFI ffi) {
+  if (bind.mainGetAppNameSync().toLowerCase() != 'izzbiedesk') return null;
+  return bind.sessionGetConnectionTarget(sessionId: ffi.sessionId);
 }
 
 bool _validIpLiteral(String ip, String? port) =>
@@ -2619,35 +2638,41 @@ connectMainDesktop(String id,
     required bool isRDP,
     bool? forceRelay,
     String? password,
+    String? endpoint,
     String? connToken,
     bool? isSharedPassword}) async {
   if (isFileTransfer) {
     await rustDeskWinManager.newFileTransfer(id,
         password: password,
+        endpoint: endpoint,
         isSharedPassword: isSharedPassword,
         connToken: connToken,
         forceRelay: forceRelay);
   } else if (isViewCamera) {
     await rustDeskWinManager.newViewCamera(id,
         password: password,
+        endpoint: endpoint,
         isSharedPassword: isSharedPassword,
         connToken: connToken,
         forceRelay: forceRelay);
   } else if (isTcpTunneling || isRDP) {
     await rustDeskWinManager.newPortForward(id, isRDP,
         password: password,
+        endpoint: endpoint,
         isSharedPassword: isSharedPassword,
         connToken: connToken,
         forceRelay: forceRelay);
   } else if (isTerminal) {
     await rustDeskWinManager.newTerminal(id,
         password: password,
+        endpoint: endpoint,
         isSharedPassword: isSharedPassword,
         connToken: connToken,
         forceRelay: forceRelay);
   } else {
     await rustDeskWinManager.newRemoteDesktop(id,
         password: password,
+        endpoint: endpoint,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay);
   }
@@ -2666,6 +2691,7 @@ connect(BuildContext context, String id,
     bool isRDP = false,
     bool forceRelay = false,
     String? password,
+    String? endpoint,
     String? connToken,
     bool? isSharedPassword}) async {
   if (id == '') return;
@@ -2681,10 +2707,12 @@ connect(BuildContext context, String id,
       }
     } catch (_) {}
   }
-  id = id.replaceAll(' ', '');
-  final oldId = id;
-  id = await bind.mainHandleRelayId(id: id);
-  forceRelay = id != oldId || forceRelay;
+  if (endpoint == null) {
+    id = id.replaceAll(' ', '');
+    final oldId = id;
+    id = await bind.mainHandleRelayId(id: id);
+    forceRelay = id != oldId || forceRelay;
+  }
   assert(!(isFileTransfer && isTcpTunneling && isRDP),
       "more than one connect type");
 
@@ -2698,6 +2726,7 @@ connect(BuildContext context, String id,
         isTcpTunneling: isTcpTunneling,
         isRDP: isRDP,
         password: password,
+        endpoint: endpoint,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay,
       );
@@ -2713,6 +2742,7 @@ connect(BuildContext context, String id,
         'isSharedPassword': isSharedPassword,
         'forceRelay': forceRelay,
         'connToken': connToken,
+        'endpoint': endpoint,
       });
     }
   } else {
@@ -3507,7 +3537,7 @@ openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
 // For now just open new window.
 //
 // screenRect is used to move the new window to the specified screen and set fullscreen.
-openMonitorInNewTabOrWindow(int i, String peerId, PeerInfo pi,
+openMonitorInNewTabOrWindow(int i, String peerId, PeerInfo pi, FFI ffi,
     {Rect? screenRect}) {
   final args = {
     'window_id': stateGlobal.windowId,
@@ -3515,6 +3545,7 @@ openMonitorInNewTabOrWindow(int i, String peerId, PeerInfo pi,
     'display': i,
     'display_count': pi.displays.length,
     'window_type': (kWindowType ?? WindowType.RemoteDesktop).index,
+    'endpoint': getSessionEndpoint(ffi),
   };
   if (screenRect != null) {
     args['screen_rect'] = {

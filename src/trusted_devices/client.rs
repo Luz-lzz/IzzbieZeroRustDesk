@@ -52,9 +52,12 @@ impl Session {
         secured: bool,
         key: Option<&[u8]>,
     ) -> ResultType<Self> {
-        if crate::common::is_direct_ip_access(login.get_id()) {
+        if crate::common::is_direct_ip_access(login.connection_target()) {
             return Ok(Self {
-                credentials: Some(Credentials::direct_ip(login.get_id())),
+                credentials: Some(Credentials::direct_ip(
+                    login.get_id(),
+                    login.connection_target(),
+                )),
                 ..Default::default()
             });
         }
@@ -159,11 +162,11 @@ pub(super) struct Credentials {
 }
 
 impl Credentials {
-    fn direct_ip(peer_id: &str) -> Self {
+    fn direct_ip(peer_id: &str, endpoint: &str) -> Self {
         Self {
             peer_id: peer_id.to_owned(),
             issuer: Issuer {
-                namespace: format!("direct-ip:{peer_id}"),
+                namespace: format!("direct-ip:{endpoint}"),
                 public_key: None,
             },
         }

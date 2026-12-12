@@ -1,7 +1,4 @@
-use base::config::{
-    device_password::DevicePasswordConfig,
-    keys::{self, *},
-};
+use base::config::keys::{self, *};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use hbb_common::password_security;
 use hbb_common::{
@@ -300,23 +297,12 @@ pub fn set_kb_layout_type(kb_layout_type: String) {
 
 #[inline]
 pub fn peer_has_password(id: String) -> bool {
-    let config = PeerConfig::load(&id);
-    match config.options.get(OPTION_IZZBIE_DEVICE_ID) {
-        Some(device_id) => {
-            DevicePasswordConfig::get(device_id).is_some_and(|password| !password.is_empty())
-        }
-        None => !config.password.is_empty(),
-    }
+    !PeerConfig::load(&id).password.is_empty()
 }
 
 #[inline]
 pub fn forget_password(id: String) {
     let mut c = PeerConfig::load(&id);
-    if let Some(device_id) = c.options.get(OPTION_IZZBIE_DEVICE_ID) {
-        if DevicePasswordConfig::remove(device_id).is_err() {
-            log::error!("Failed to remove device password");
-        }
-    }
     c.password.clear();
     c.store(&id);
 }

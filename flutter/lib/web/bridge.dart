@@ -149,12 +149,13 @@ class RustdeskImpl {
       required String password,
       required bool isSharedPassword,
       String? connToken,
-      String? deviceId,
+      String? endpoint,
       dynamic hint}) {
     return js.context.callMethod('setByName', [
       'session_add_sync',
       jsonEncode({
         'id': id,
+        'endpoint': endpoint,
         'password': password,
         'is_shared_password': isSharedPassword,
         'isFileTransfer': isFileTransfer,
@@ -162,6 +163,11 @@ class RustdeskImpl {
         'isTerminal': isTerminal
       })
     ]);
+  }
+
+  String? sessionGetConnectionTarget(
+      {required UuidValue sessionId, dynamic hint}) {
+    return null;
   }
 
   Stream<EventToUI> sessionStart(

@@ -1320,7 +1320,7 @@ pub fn session_add(
     password: String,
     is_shared_password: bool,
     conn_token: Option<String>,
-    device_id: Option<String>,
+    endpoint: Option<String>,
 ) -> ResultType<FlutterSession> {
     let conn_type = if is_file_transfer {
         ConnType::FILE_TRANSFER
@@ -1373,7 +1373,7 @@ pub fn session_add(
         Some(switch_uuid.to_string())
     };
 
-    session.lc.write().unwrap().initialize_with_device_id(
+    session.lc.write().unwrap().initialize_with_endpoint(
         id.to_owned(),
         conn_type,
         switch_uuid,
@@ -1381,7 +1381,7 @@ pub fn session_add(
         get_adapter_luid(),
         shared_password,
         conn_token,
-        device_id,
+        endpoint,
     );
 
     let session = Arc::new(session.clone());

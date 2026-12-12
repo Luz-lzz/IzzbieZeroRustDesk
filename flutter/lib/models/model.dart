@@ -1571,7 +1571,7 @@ class FfiModel with ChangeNotifier {
         ? _pi.displays.length
         : screenRectList.length;
     for (var i = 1; i < length; i++) {
-      openMonitorInNewTabOrWindow(i, peerId, _pi,
+      openMonitorInNewTabOrWindow(i, peerId, _pi, parent.target!,
           screenRect: screenRectList[i]);
     }
   }
@@ -4117,7 +4117,7 @@ class FFI {
     bool isTerminal = false,
     String? switchUuid,
     String? password,
-    String? deviceId,
+    String? endpoint,
     bool? isSharedPassword,
     String? connToken,
     bool? forceRelay,
@@ -4169,7 +4169,7 @@ class FFI {
         password: password ?? '',
         isSharedPassword: isSharedPassword ?? false,
         connToken: connToken,
-        deviceId: deviceId,
+        endpoint: endpoint,
       );
     } else if (display != null) {
       if (displays == null) {
