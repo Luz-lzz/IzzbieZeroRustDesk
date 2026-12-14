@@ -439,6 +439,8 @@ pub fn core_main() -> Option<CoreMainAction> {
             return None;
         } else if args[0] == "--remote-access" {
             return handle_remote_access_command(&args);
+        } else if args[0] == "--local-settings" {
+            return handle_local_settings_command(&args);
         } else if args[0] == "--server" {
             log::info!("start --server with user {}", crate::username());
             #[cfg(target_os = "linux")]
@@ -834,6 +836,123 @@ fn remote_access_result_json(
         "error": error,
     })
     .to_string()
+}
+
+const LOCAL_SETTINGS_EXIT_INVALID_ARGS: i32 = 2;
+const LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED: i32 = 23;
+const LOCAL_SETTINGS_EXIT_OPTION_FIXED: i32 = 24;
+const LOCAL_SETTINGS_EXIT_INVALID_DIRECTORY: i32 = 25;
+
+fn local_settings_result_json(result: &str, code: i32, error: Option<&str>) -> String {
+    serde_json::json!({
+        "result": result,
+        "code": code,
+        "error": error,
+    })
+    .to_string()
+}
+
+fn exit_local_settings_command(result: &str, code: i32) -> ! {
+    println!("{result}");
+    std::process::exit(code);
+}
+
+fn local_settings_status_json() -> String {
+    let open_new_connections_in_tabs = config::option2bool(
+        keys::OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS,
+        &config::LocalConfig::get_option_from_file(
+            keys::OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS,
+        ),
+    );
+    serde_json::json!({
+        "result": "success",
+        "code": 0,
+        "openNewConnectionsInTabs": open_new_connections_in_tabs,
+        "videoSaveDirectory": crate::ui_interface::video_save_directory(false),
+        "settingsDisabled": is_cli_setting_change_disabled(),
+        "openNewConnectionsInTabsFixed": crate::ui_interface::is_option_fixed(
+            keys::OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS,
+        ),
+        "videoSaveDirectoryFixed": crate::ui_interface::is_option_fixed(
+            keys::OPTION_VIDEO_SAVE_DIRECTORY,
+        ),
+        "error": serde_json::Value::Null,
+    })
+    .to_string()
+}
+
+fn handle_local_settings_command(args: &[String]) -> Option<CoreMainAction> {
+    match args.get(1).map(String::as_str) {
+        None if args.len() == 1 => exit_local_settings_command(&local_settings_status_json(), 0),
+        Some("set-open-new-connections-in-tabs") if args.len() == 3 => {
+            let enabled = match args[2].as_str() {
+                "Y" => true,
+                "N" => false,
+                _ => {
+                    exit_local_settings_command(local_settings_result_json(
+                        "invalid-arguments",
+                        LOCAL_SETTINGS_EXIT_INVALID_ARGS,
+                        Some("expected set-open-new-connections-in-tabs <Y|N>"),
+                    ).as_str(), LOCAL_SETTINGS_EXIT_INVALID_ARGS);
+                }
+            };
+            let key = keys::OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS;
+            if is_cli_setting_change_disabled() {
+                exit_local_settings_command(&local_settings_result_json(
+                    "settings-disabled",
+                    LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED,
+                    Some("Settings are disabled"),
+                ), LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED)
+            } else if crate::ui_interface::is_option_fixed(key) {
+                exit_local_settings_command(&local_settings_result_json(
+                    "option-fixed",
+                    LOCAL_SETTINGS_EXIT_OPTION_FIXED,
+                    Some("This setting is fixed by policy"),
+                ), LOCAL_SETTINGS_EXIT_OPTION_FIXED)
+            } else {
+                config::LocalConfig::set_option(
+                    key.to_owned(),
+                    if enabled { "Y" } else { "N" }.to_owned(),
+                );
+                exit_local_settings_command(&local_settings_result_json("success", 0, None), 0)
+            }
+        }
+        Some("set-video-save-directory") if args.len() == 3 => {
+            let value = args[2].trim();
+            let path = std::path::Path::new(value);
+            let key = keys::OPTION_VIDEO_SAVE_DIRECTORY;
+            if is_cli_setting_change_disabled() {
+                exit_local_settings_command(&local_settings_result_json(
+                    "settings-disabled",
+                    LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED,
+                    Some("Settings are disabled"),
+                ), LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED)
+            } else if crate::ui_interface::is_option_fixed(key) {
+                exit_local_settings_command(&local_settings_result_json(
+                    "option-fixed",
+                    LOCAL_SETTINGS_EXIT_OPTION_FIXED,
+                    Some("This setting is fixed by policy"),
+                ), LOCAL_SETTINGS_EXIT_OPTION_FIXED)
+            } else if !path.is_absolute() || !path.is_dir() {
+                exit_local_settings_command(&local_settings_result_json(
+                    "invalid-directory",
+                    LOCAL_SETTINGS_EXIT_INVALID_DIRECTORY,
+                    Some("Directory must be an absolute path to an existing directory"),
+                ), LOCAL_SETTINGS_EXIT_INVALID_DIRECTORY)
+            } else {
+                config::LocalConfig::set_option(key.to_owned(), value.to_owned());
+                exit_local_settings_command(&local_settings_result_json("success", 0, None), 0)
+            }
+        }
+        _ => exit_local_settings_command(
+            &local_settings_result_json(
+                "invalid-arguments",
+                LOCAL_SETTINGS_EXIT_INVALID_ARGS,
+                Some("expected no arguments, set-open-new-connections-in-tabs <Y|N>, or set-video-save-directory <absolute-directory>"),
+            ),
+            LOCAL_SETTINGS_EXIT_INVALID_ARGS,
+        ),
+    }
 }
 
 fn parse_remote_access_port(value: &str) -> Option<u16> {
@@ -1880,6 +1999,7 @@ fn is_user_main_ipc_scope_cli_command(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
         Some("--password")
+            | Some("--local-settings")
             | Some("--set-unlock-pin")
             | Some("--get-id")
             | Some("--set-id")

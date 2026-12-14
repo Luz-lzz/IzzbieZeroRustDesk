@@ -1421,7 +1421,11 @@ pub fn get_webrtc_enabled() -> bool {
 }
 
 pub fn get_local_option(key: &str) -> String {
-    let v = LocalConfig::get_option(key);
+    let v = if key == keys::OPTION_ENABLE_OPEN_NEW_CONNECTIONS_IN_TABS {
+        LocalConfig::get_option_from_file(key)
+    } else {
+        LocalConfig::get_option(key)
+    };
     if key == keys::OPTION_ENABLE_UDP_PUNCH
         || key == keys::OPTION_ENABLE_IPV6_PUNCH
         || key == keys::OPTION_ENABLE_WEBRTC
