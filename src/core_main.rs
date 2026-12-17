@@ -461,6 +461,9 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(target_os = "macos")]
             {
+                if !crate::platform::macos::register_current_application_with_launch_services() {
+                    log::warn!("Failed to register IzzbieDesk with Launch Services");
+                }
                 start_executable_presence_monitor();
                 let handler = std::thread::spawn(move || crate::start_server(true, false));
                 crate::tray::start_tray();
@@ -811,6 +814,10 @@ const REMOTE_ACCESS_EXIT_UNSUPPORTED: i32 = 3;
 const REMOTE_ACCESS_EXIT_CONFIG_FAILED: i32 = 21;
 const REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING: i32 = 22;
 const DEFAULT_REMOTE_ACCESS_PORT: u16 = 31118;
+const REMOTE_ACCESS_SYSTEM_PERMISSIONS: [&str; 2] = [
+    "screenRecording",
+    "accessibility",
+];
 const REMOTE_ACCESS_PERMISSION_OPTIONS: [&str; 11] = [
     keys::OPTION_ENABLE_KEYBOARD,
     keys::OPTION_ENABLE_CLIPBOARD,
@@ -1066,7 +1073,7 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
             remote_access_result_json(
                 "invalid-arguments",
                 REMOTE_ACCESS_EXIT_INVALID_ARGS,
-                Some("expected enable <port> --password-stdin, disable, set-port <port>, set-prevent-idle-system-sleep <Y|N>, status, permissions, or set-permission <option> <Y|N>"),
+                Some("expected enable <port> --password-stdin, disable, set-port <port>, set-prevent-idle-system-sleep <Y|N>, status, permissions, set-permission <option> <Y|N>, request-system-permission <screenRecording|accessibility>, or notify-zero-restarted"),
             )
         );
         std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
@@ -1383,8 +1390,95 @@ fn handle_remote_access_command(args: &[String]) -> Option<CoreMainAction> {
                 );
                 std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
             }
-            println!("{}", remote_access_status_json());
+            let system_permissions =
+                match crate::ipc::remote_access_system_permissions(1000) {
+                    Ok(permissions) => permissions,
+                    Err(error) => {
+                        log::error!(
+                            "Failed to query system permissions through the IzzbieDesk server: {error}"
+                        );
+                        std::collections::HashMap::new()
+                    }
+                };
+            println!("{}", remote_access_status_json(&system_permissions));
             std::process::exit(0);
+        }
+        "request-system-permission" => {
+            if args.len() != 3 || !REMOTE_ACCESS_SYSTEM_PERMISSIONS.contains(&args[2].as_str()) {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected request-system-permission <screenRecording|accessibility>"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            let request_started =
+                match crate::ipc::request_remote_access_system_permission(&args[2], 1000) {
+                    Ok(request_started) => request_started,
+                    Err(error) => {
+                        log::error!(
+                            "Failed to request system permission through the IzzbieDesk server: {error}"
+                        );
+                        false
+                    }
+                };
+            if request_started {
+                println!("{}", remote_access_result_json("request-started", 0, None));
+                std::process::exit(0);
+            }
+            println!(
+                "{}",
+                remote_access_result_json(
+                    "request-failed",
+                    REMOTE_ACCESS_EXIT_CONFIG_FAILED,
+                    Some("system permission request or settings navigation failed"),
+                )
+            );
+            std::process::exit(REMOTE_ACCESS_EXIT_CONFIG_FAILED);
+        }
+        "notify-zero-restarted" => {
+            if args.len() != 2 {
+                println!(
+                    "{}",
+                    remote_access_result_json(
+                        "invalid-arguments",
+                        REMOTE_ACCESS_EXIT_INVALID_ARGS,
+                        Some("expected notify-zero-restarted"),
+                    )
+                );
+                std::process::exit(REMOTE_ACCESS_EXIT_INVALID_ARGS);
+            }
+            match crate::ipc::notify_remote_access_zero_launched(1000) {
+                Ok(true) => {
+                    println!(
+                        "{}",
+                        remote_access_result_json("restart-scheduled", 0, None)
+                    );
+                    std::process::exit(0);
+                }
+                Ok(false) => {
+                    println!(
+                        "{}",
+                        remote_access_result_json("no-restart-needed", 0, None)
+                    );
+                    std::process::exit(0);
+                }
+                Err(error) => {
+                    log::error!("Failed to notify IzzbieDesk of Zero startup: {error}");
+                    println!(
+                        "{}",
+                        remote_access_result_json(
+                            "server-not-running",
+                            REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING,
+                            Some("IzzbieDesk server did not respond to the Zero startup notification"),
+                        )
+                    );
+                    std::process::exit(REMOTE_ACCESS_EXIT_SERVICE_NOT_RUNNING);
+                }
+            }
         }
         _ => {
             println!(
@@ -1495,14 +1589,16 @@ fn remote_access_port_from_option(value: &str, enabled: bool) -> u16 {
         })
 }
 
-fn remote_access_status_json() -> String {
+fn remote_access_status_json(
+    system_permissions: &std::collections::HashMap<String, bool>,
+) -> String {
     let installed = remote_access_service_installed();
     let enabled = config::Config::get_option("direct-server") == "Y";
     let port = remote_access_port_from_option(
         &config::Config::get_option("direct-access-port"),
         enabled,
     );
-    let permissions = remote_access_permissions_json();
+    let permissions = remote_access_permissions_json(system_permissions);
     let service_running = remote_access_service_running();
     let options = if service_running {
         crate::ipc::get_options()
@@ -1819,23 +1915,29 @@ mod remote_access_tests {
     }
 }
 
-fn remote_access_permissions_json() -> serde_json::Map<String, serde_json::Value> {
-    let mut permissions = serde_json::Map::new();
+fn remote_access_permissions_json(
+    system_permissions: &std::collections::HashMap<String, bool>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut permissions: serde_json::Map<String, serde_json::Value> =
+        REMOTE_ACCESS_SYSTEM_PERMISSIONS
+            .into_iter()
+            .map(|permission| {
+                (
+                    permission.to_owned(),
+                    serde_json::json!(
+                        system_permissions
+                            .get(permission)
+                            .copied()
+                            .unwrap_or(false)
+                    ),
+                )
+            })
+            .collect();
     #[cfg(target_os = "macos")]
-    {
-        permissions.insert(
-            "screenRecording".to_owned(),
-            serde_json::json!(crate::platform::macos::is_can_screen_recording(false)),
-        );
-        permissions.insert(
-            "accessibility".to_owned(),
-            serde_json::json!(crate::platform::macos::is_process_trusted(false)),
-        );
-        permissions.insert(
-            "inputMonitoring".to_owned(),
-            serde_json::json!(crate::platform::macos::is_can_input_monitoring(false)),
-        );
-    }
+    permissions.insert(
+        "inputMonitoring".to_owned(),
+        serde_json::json!(crate::platform::macos::is_can_input_monitoring(false)),
+    );
     permissions
 }
 
@@ -2000,6 +2102,7 @@ fn is_user_main_ipc_scope_cli_command(args: &[String]) -> bool {
         args.first().map(String::as_str),
         Some("--password")
             | Some("--local-settings")
+            | Some("--remote-access")
             | Some("--set-unlock-pin")
             | Some("--get-id")
             | Some("--set-id")

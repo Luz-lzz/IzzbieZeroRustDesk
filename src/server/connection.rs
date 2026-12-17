@@ -2265,6 +2265,10 @@ impl Connection {
     fn try_sub_monitor_services(&mut self) {
         let is_remote = self.is_remote();
         if is_remote && !self.services_subed {
+            #[cfg(target_os = "macos")]
+            if !crate::platform::macos::is_can_screen_recording(false) {
+                crate::ipc::mark_screen_recording_permission_restart_pending();
+            }
             self.services_subed = true;
             if let Some(s) = self.server.upgrade() {
                 let mut noperms = Vec::new();

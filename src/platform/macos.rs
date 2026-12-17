@@ -108,6 +108,8 @@ extern "C" {
     fn InputMonitoringAuthStatus(_: BOOL) -> BOOL;
     fn IsCanScreenRecording(_: BOOL) -> BOOL;
     fn CanUseNewApiForScreenCaptureCheck() -> BOOL;
+    fn RegisterCurrentApplicationWithLaunchServices() -> bool;
+    fn RequestRemoteAccessPermission(permission: i32) -> bool;
     fn MacCheckAdminAuthorization() -> BOOL;
     fn MacGetModeNum(display: u32, numModes: *mut u32) -> BOOL;
     fn MacGetModes(
@@ -153,8 +155,32 @@ pub fn is_can_input_monitoring(prompt: bool) -> bool {
     }
 }
 
+pub fn register_current_application_with_launch_services() -> bool {
+    unsafe { RegisterCurrentApplicationWithLaunchServices() }
+}
+
+pub fn request_remote_access_system_permission(permission: &str) -> bool {
+    let permission = match permission {
+        "screenRecording" => 0,
+        "accessibility" => 1,
+        _ => return false,
+    };
+    unsafe { RequestRemoteAccessPermission(permission) }
+}
+
 pub fn is_can_screen_recording(prompt: bool) -> bool {
-    autoreleasepool(|| unsafe_is_can_screen_recording(prompt))
+    let authorized = autoreleasepool(|| unsafe_is_can_screen_recording(prompt));
+    if prompt && !authorized {
+        crate::ipc::mark_screen_recording_permission_restart_pending();
+        std::thread::spawn(|| {
+            if let Err(error) =
+                crate::ipc::mark_remote_access_screen_recording_restart_pending(1000)
+            {
+                log::warn!("Failed to send screen recording restart marker to IzzbieDesk: {error}");
+            }
+        });
+    }
+    authorized
 }
 
 // macOS >= 10.15

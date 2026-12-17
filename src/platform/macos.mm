@@ -1,15 +1,39 @@
-#import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreServices/CoreServices.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <atomic>
+#include <dispatch/dispatch.h>
 #include <vector>
 #include <map>
 #include <set>
 #include <mutex>
 #include <string>
+
+static std::atomic<bool> screenRecordingAccessRequested{false};
+static BOOL openRemoteAccessPrivacySettings(NSString *anchor);
+
+static bool requestScreenRecordingAccess(bool authorized)
+{
+    if (authorized) return true;
+    bool previouslyRequested = screenRecordingAccessRequested.exchange(true);
+    CGRequestScreenCaptureAccess();
+    return previouslyRequested ? openRemoteAccessPrivacySettings(@"Privacy_ScreenCapture") : true;
+}
+
+static bool requestAccessibilityPermission(bool authorized)
+{
+    if (authorized) return true;
+    NSDictionary *options = @{
+        (__bridge id)kAXTrustedCheckOptionPrompt: @YES
+    };
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    return true;
+}
 
 extern "C" bool CanUseNewApiForScreenCaptureCheck() {
     #ifdef NO_InputMonitoringAuthStatus
@@ -31,7 +55,7 @@ extern "C" bool IsCanScreenRecording(bool prompt) {
     #else
     bool res = CGPreflightScreenCaptureAccess();
     if (!res && prompt) {
-        CGRequestScreenCaptureAccess();
+        requestScreenRecordingAccess(res);
     }
     return res;
     #endif
@@ -73,6 +97,46 @@ extern "C" bool InputMonitoringAuthStatus(bool prompt) {
     }
     return false;
     #endif
+}
+
+extern "C" bool RegisterCurrentApplicationWithLaunchServices() {
+    @autoreleasepool {
+        NSURL *bundleURL = [[NSBundle mainBundle] bundleURL];
+        if (bundleURL == nil || ![[bundleURL pathExtension] isEqualToString:@"app"]) {
+            return false;
+        }
+        return LSRegisterURL((__bridge CFURLRef)bundleURL, true) == noErr;
+    }
+}
+
+static BOOL openRemoteAccessPrivacySettings(NSString *anchor)
+{
+    NSString *urlString = [NSString stringWithFormat:@"x-apple.systempreferences:com.apple.preference.security?%@", anchor];
+    NSURL *url = [NSURL URLWithString:urlString];
+    NSWorkspace *workspace = [NSWorkspace sharedWorkspace];
+    if ([workspace openURL:url]) return YES;
+    return [workspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:"]];
+}
+
+extern "C" bool RequestRemoteAccessPermission(int permission) {
+    @autoreleasepool {
+        NSString *anchor = nil;
+        switch (permission) {
+            case 0:
+                anchor = @"Privacy_ScreenCapture";
+                #ifdef NO_InputMonitoringAuthStatus
+                return openRemoteAccessPrivacySettings(anchor);
+                #else
+                return requestScreenRecordingAccess(CGPreflightScreenCaptureAccess());
+                #endif
+            case 1:
+                return requestAccessibilityPermission(AXIsProcessTrusted());
+            default:
+                return false;
+        }
+
+        return openRemoteAccessPrivacySettings(anchor);
+    }
 }
 
 extern "C" bool Elevate(char* process, char** args) {

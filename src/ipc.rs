@@ -101,6 +101,13 @@ const IPC_TOKEN_RANDOM_BYTES: usize = IPC_TOKEN_LEN / 2;
 #[cfg(target_os = "windows")]
 const _: () = assert!(IPC_TOKEN_LEN % 2 == 0);
 pub static EXIT_RECV_CLOSE: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "macos")]
+static SCREEN_RECORDING_PERMISSION_RESTART_PENDING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn mark_screen_recording_permission_restart_pending() {
+    SCREEN_RECORDING_PERMISSION_RESTART_PENDING.store(true, Ordering::SeqCst);
+}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 thread_local! {
@@ -377,6 +384,14 @@ pub enum Data {
     OnlineStatus(Option<(i64, bool)>),
     Config((String, Option<String>)),
     Options(Option<HashMap<String, String>>),
+    #[cfg(target_os = "macos")]
+    RemoteAccessSystemPermissions(Option<HashMap<String, bool>>),
+    #[cfg(target_os = "macos")]
+    RequestRemoteAccessSystemPermission((String, Option<bool>)),
+    #[cfg(target_os = "macos")]
+    MarkScreenRecordingRestartPending(Option<bool>),
+    #[cfg(target_os = "macos")]
+    RemoteAccessZeroLaunched(Option<bool>),
     NatType(Option<i32>),
     ConfirmedKey(Option<(Vec<u8>, Vec<u8>)>),
     RawMessage(Vec<u8>),
@@ -1097,6 +1112,80 @@ async fn handle(data: Data, stream: &mut Connection) {
                 allow_err!(stream.send(&Data::Options(None)).await);
             }
         },
+        #[cfg(target_os = "macos")]
+        Data::RemoteAccessSystemPermissions(None) => {
+            let permissions = HashMap::from([
+                (
+                    "screenRecording".to_owned(),
+                    crate::platform::macos::is_can_screen_recording(false),
+                ),
+                (
+                    "accessibility".to_owned(),
+                    crate::platform::macos::is_process_trusted(false),
+                ),
+            ]);
+            allow_err!(
+                stream
+                    .send(&Data::RemoteAccessSystemPermissions(Some(permissions)))
+                    .await
+            );
+        }
+        #[cfg(target_os = "macos")]
+        Data::RemoteAccessSystemPermissions(Some(_)) => {}
+        #[cfg(target_os = "macos")]
+        Data::RequestRemoteAccessSystemPermission((permission, None)) => {
+            if permission == "screenRecording"
+                && !crate::platform::macos::is_can_screen_recording(false)
+            {
+                mark_screen_recording_permission_restart_pending();
+            }
+            let request_started =
+                crate::platform::macos::request_remote_access_system_permission(&permission);
+            allow_err!(
+                stream
+                    .send(&Data::RequestRemoteAccessSystemPermission((
+                        permission,
+                        Some(request_started),
+                    )))
+                    .await
+            );
+        }
+        #[cfg(target_os = "macos")]
+        Data::RequestRemoteAccessSystemPermission((_, Some(_))) => {}
+        #[cfg(target_os = "macos")]
+        Data::MarkScreenRecordingRestartPending(None) => {
+            mark_screen_recording_permission_restart_pending();
+            allow_err!(
+                stream
+                    .send(&Data::MarkScreenRecordingRestartPending(Some(true)))
+                    .await
+            );
+        }
+        #[cfg(target_os = "macos")]
+        Data::MarkScreenRecordingRestartPending(Some(_)) => {}
+        #[cfg(target_os = "macos")]
+        Data::RemoteAccessZeroLaunched(None) => {
+            let restart_pending =
+                SCREEN_RECORDING_PERMISSION_RESTART_PENDING.swap(false, Ordering::SeqCst);
+            if stream
+                .send(&Data::RemoteAccessZeroLaunched(Some(restart_pending)))
+                .await
+                .is_err()
+            {
+                if restart_pending {
+                    SCREEN_RECORDING_PERMISSION_RESTART_PENDING.store(true, Ordering::SeqCst);
+                }
+                return;
+            }
+            if restart_pending {
+                tokio::spawn(async {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    std::process::exit(-1);
+                });
+            }
+        }
+        #[cfg(target_os = "macos")]
+        Data::RemoteAccessZeroLaunched(Some(_)) => {}
         Data::NatType(_) => {
             let t = Config::get_nat_type();
             allow_err!(stream.send(&Data::NatType(Some(t))).await);
@@ -2004,6 +2093,82 @@ async fn get_options_(ms_timeout: u64) -> ResultType<HashMap<String, String>> {
     } else {
         Ok(Config::get_options())
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn remote_access_system_permissions(
+    ms_timeout: u64,
+) -> ResultType<HashMap<String, bool>> {
+    let mut connection = connect(ms_timeout, "").await?;
+    connection
+        .send(&Data::RemoteAccessSystemPermissions(None))
+        .await?;
+    match connection.next_timeout(ms_timeout).await? {
+        Some(Data::RemoteAccessSystemPermissions(Some(permissions))) => Ok(permissions),
+        _ => bail!("The host did not return the system permission statuses"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn request_remote_access_system_permission(
+    permission: &str,
+    ms_timeout: u64,
+) -> ResultType<bool> {
+    let mut connection = connect(ms_timeout, "").await?;
+    connection
+        .send(&Data::RequestRemoteAccessSystemPermission((
+            permission.to_owned(),
+            None,
+        )))
+        .await?;
+    match connection.next_timeout(ms_timeout).await? {
+        Some(Data::RequestRemoteAccessSystemPermission((
+            response_permission,
+            Some(request_started),
+        ))) if response_permission == permission => Ok(request_started),
+        _ => bail!("The host did not confirm the system permission request"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn mark_remote_access_screen_recording_restart_pending(
+    ms_timeout: u64,
+) -> ResultType<()> {
+    let _user_main_ipc_scope = if crate::platform::is_installed() && crate::platform::is_root() {
+        Some(UserMainIpcScope::new())
+    } else {
+        None
+    };
+    timeout(ms_timeout, async {
+        let mut connection = connect(ms_timeout, "").await?;
+        connection
+            .send(&Data::MarkScreenRecordingRestartPending(None))
+            .await?;
+        match connection.next().await? {
+            Some(Data::MarkScreenRecordingRestartPending(Some(true))) => Ok(()),
+            _ => bail!("The host did not confirm the screen recording restart marker"),
+        }
+    })
+    .await?
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::main(flavor = "current_thread")]
+pub async fn notify_remote_access_zero_launched(ms_timeout: u64) -> ResultType<bool> {
+    timeout(ms_timeout, async {
+        let mut connection = connect(ms_timeout, "").await?;
+        connection
+            .send(&Data::RemoteAccessZeroLaunched(None))
+            .await?;
+        match connection.next().await? {
+            Some(Data::RemoteAccessZeroLaunched(Some(restart_pending))) => Ok(restart_pending),
+            _ => bail!("The host did not confirm the Zero startup notification"),
+        }
+    })
+    .await?
 }
 
 pub async fn get_options_async() -> HashMap<String, String> {
