@@ -951,11 +951,51 @@ fn handle_local_settings_command(args: &[String]) -> Option<CoreMainAction> {
                 exit_local_settings_command(&local_settings_result_json("success", 0, None), 0)
             }
         }
+        Some("set-language") if args.len() == 3 => {
+            let lang = match args[2].as_str() {
+                "en" | "zh-cn" | "zh-tw" => args[2].as_str(),
+                _ => {
+                    exit_local_settings_command(
+                        &local_settings_result_json(
+                            "invalid-arguments",
+                            LOCAL_SETTINGS_EXIT_INVALID_ARGS,
+                            Some("expected set-language <en|zh-cn|zh-tw>"),
+                        ),
+                        LOCAL_SETTINGS_EXIT_INVALID_ARGS,
+                    );
+                }
+            };
+            let key = keys::OPTION_LANGUAGE;
+            if is_cli_setting_change_disabled() {
+                exit_local_settings_command(
+                    &local_settings_result_json(
+                        "settings-disabled",
+                        LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED,
+                        Some("Settings are disabled"),
+                    ),
+                    LOCAL_SETTINGS_EXIT_SETTINGS_DISABLED,
+                )
+            } else if crate::ui_interface::is_option_fixed(key) {
+                exit_local_settings_command(
+                    &local_settings_result_json(
+                        "option-fixed",
+                        LOCAL_SETTINGS_EXIT_OPTION_FIXED,
+                        Some("This setting is fixed by policy"),
+                    ),
+                    LOCAL_SETTINGS_EXIT_OPTION_FIXED,
+                )
+            } else {
+                config::LocalConfig::set_option(key.to_owned(), lang.to_owned());
+                #[cfg(all(feature = "flutter", not(target_os = "ios")))]
+                crate::ui_interface::send_to_cm(&crate::ipc::Data::Language(lang.to_owned()));
+                exit_local_settings_command(&local_settings_result_json("success", 0, None), 0)
+            }
+        }
         _ => exit_local_settings_command(
             &local_settings_result_json(
                 "invalid-arguments",
                 LOCAL_SETTINGS_EXIT_INVALID_ARGS,
-                Some("expected no arguments, set-open-new-connections-in-tabs <Y|N>, or set-video-save-directory <absolute-directory>"),
+                Some("expected no arguments, set-open-new-connections-in-tabs <Y|N>, set-language <en|zh-cn|zh-tw>, or set-video-save-directory <absolute-directory>"),
             ),
             LOCAL_SETTINGS_EXIT_INVALID_ARGS,
         ),
