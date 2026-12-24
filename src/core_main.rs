@@ -952,19 +952,17 @@ fn handle_local_settings_command(args: &[String]) -> Option<CoreMainAction> {
             }
         }
         Some("set-language") if args.len() == 3 => {
-            let lang = match args[2].as_str() {
-                "en" | "zh-cn" | "zh-tw" => args[2].as_str(),
-                _ => {
-                    exit_local_settings_command(
-                        &local_settings_result_json(
-                            "invalid-arguments",
-                            LOCAL_SETTINGS_EXIT_INVALID_ARGS,
-                            Some("expected set-language <en|zh-cn|zh-tw>"),
-                        ),
+            let lang = args[2].as_str();
+            if !crate::lang::LANGS.iter().any(|(locale, _)| *locale == lang) {
+                exit_local_settings_command(
+                    &local_settings_result_json(
+                        "invalid-arguments",
                         LOCAL_SETTINGS_EXIT_INVALID_ARGS,
-                    );
-                }
-            };
+                        Some("expected set-language <supported-locale>"),
+                    ),
+                    LOCAL_SETTINGS_EXIT_INVALID_ARGS,
+                );
+            }
             let key = keys::OPTION_LANGUAGE;
             if is_cli_setting_change_disabled() {
                 exit_local_settings_command(
@@ -995,7 +993,7 @@ fn handle_local_settings_command(args: &[String]) -> Option<CoreMainAction> {
             &local_settings_result_json(
                 "invalid-arguments",
                 LOCAL_SETTINGS_EXIT_INVALID_ARGS,
-                Some("expected no arguments, set-open-new-connections-in-tabs <Y|N>, set-language <en|zh-cn|zh-tw>, or set-video-save-directory <absolute-directory>"),
+                Some("expected no arguments, set-open-new-connections-in-tabs <Y|N>, set-language <supported-locale>, or set-video-save-directory <absolute-directory>"),
             ),
             LOCAL_SETTINGS_EXIT_INVALID_ARGS,
         ),
